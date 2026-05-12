@@ -60,7 +60,7 @@ public class Airlock: NSObject, Extension {
             return
         }
 
-        Log.debug(label: friendlyName, "⚙️ RULES ENGINE RESPONSE received with \(consequences.count) consequences")
+        Log.debug(label: friendlyName, "🚀 RULES ENGINE RESPONSE received with \(consequences.count) consequences")
 
         for consequence in consequences {
             guard let type = consequence["type"] as? String, type == "airlock",
@@ -70,7 +70,7 @@ public class Airlock: NSObject, Extension {
                 continue
             }
 
-            Log.debug(label: friendlyName, "🔧 Processing Airlock consequence")
+            Log.debug(label: friendlyName, "🚀 Processing Airlock consequence")
             let eventData = detail["eventData"] as? [String: Any] ?? event.data ?? [:]
             processAirlockAction(script: script, eventData: eventData)
         }
@@ -80,7 +80,7 @@ public class Airlock: NSObject, Extension {
         // Log all genericTrack.requestContent events to show the flow
         if event.name == "Airlock Processed Track" {
             // This is an Airlock-enriched event
-            Log.debug(label: friendlyName, "📤 AIRLOCK-ENRICHED EVENT DISPATCHED:")
+            Log.debug(label: friendlyName, "🚀 AIRLOCK-ENRICHED EVENT DISPATCHED:")
             if let contextData = event.data?["contextdata"] as? [String: Any] {
                 Log.debug(label: friendlyName, "   Context Data: \(contextData)")
                 
@@ -99,7 +99,7 @@ public class Airlock: NSObject, Extension {
             // This is the original track call from the app (or enriched by Rules Engine)
             let eventData = event.data ?? [:]
             
-            Log.debug(label: friendlyName, "📥 TRACK EVENT (after Rules Engine enrichment):")
+            Log.debug(label: friendlyName, "🚀 TRACK EVENT (after Rules Engine enrichment):")
             Log.debug(label: friendlyName, "   Name: \(event.name)")
             
             if let state = eventData["state"] as? String {
@@ -122,16 +122,16 @@ public class Airlock: NSObject, Extension {
             }
             
             if !rootFields.isEmpty {
-                Log.debug(label: friendlyName, "   ✅ Enriched fields (root level): \(rootFields.joined(separator: ", "))")
-                Log.warning(label: friendlyName, "   ⚠️  These fields are at ROOT level and won't be sent in Analytics hit!")
-                Log.warning(label: friendlyName, "   ⚠️  Analytics only sends fields from 'contextdata' dictionary.")
+                Log.debug(label: friendlyName, "   🚀 Enriched fields (root level): \(rootFields.joined(separator: ", "))")
+                Log.warning(label: friendlyName, "   🚀  These fields are at ROOT level and won't be sent in Analytics hit!")
+                Log.warning(label: friendlyName, "   🚀  Analytics only sends fields from 'contextdata' dictionary.")
             }
             
             // Show what will actually be sent by Analytics
             if let contextData = eventData["contextdata"] as? [String: Any] {
-                Log.debug(label: friendlyName, "   📤 Context data (WILL be sent by Analytics): \(contextData)")
+                Log.debug(label: friendlyName, "   🚀 Context data (WILL be sent by Analytics): \(contextData)")
             } else {
-                Log.debug(label: friendlyName, "   📤 Context data: (empty)")
+                Log.debug(label: friendlyName, "   🚀 Context data: (empty)")
             }
         }
     }
@@ -142,7 +142,7 @@ public class Airlock: NSObject, Extension {
         let source = event.source
         
         if type.contains("rulesEngine") || type.contains("rules") {
-            Log.debug(label: friendlyName, "🔍 RULES EVENT: \(event.name)")
+            Log.debug(label: friendlyName, "🚀 RULES EVENT: \(event.name)")
             Log.debug(label: friendlyName, "   Type: \(type)")
             Log.debug(label: friendlyName, "   Source: \(source)")
             if let data = event.data {
@@ -151,7 +151,7 @@ public class Airlock: NSObject, Extension {
         }
         
         if type.contains("configuration") && source.contains("response") {
-            Log.debug(label: friendlyName, "⚙️ CONFIG RESPONSE: \(event.name)")
+            Log.debug(label: friendlyName, "🚀 CONFIG RESPONSE: \(event.name)")
             if let data = event.data {
                 Log.debug(label: friendlyName, "   Has rules.url: \(data["rules.url"] != nil)")
             }
@@ -161,11 +161,11 @@ public class Airlock: NSObject, Extension {
     private func processAirlockAction(script: String, eventData: [String: Any]) {
         guard let result = evaluate(script: script, eventData: eventData) else {
             // Script returned null/undefined — suppress the event
-            Log.debug(label: friendlyName, "❌ JavaScript returned null/undefined - event suppressed")
+            Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined - event suppressed")
             return
         }
 
-        Log.debug(label: friendlyName, "✅ JavaScript evaluation succeeded - dispatching enriched event")
+        Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded - dispatching enriched event")
         
         let enrichedEvent = Event(
             name: "Airlock Processed Track",
@@ -196,7 +196,7 @@ public class Airlock: NSObject, Extension {
         let result = jsContext.evaluateScript(wrappedScript)
 
         if let exception = jsContext.exception {
-            Log.warning(label: friendlyName, "JS evaluation error: \(exception)")
+            Log.warning(label: friendlyName, "🚀 JS evaluation error: \(exception)")
             jsContext.exception = nil
             return nil
         }
