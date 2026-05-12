@@ -81,58 +81,39 @@ public class Airlock: NSObject, Extension {
         if event.name == "Airlock Processed Track" {
             // This is an Airlock-enriched event
             Log.debug(label: friendlyName, "🚀 AIRLOCK-ENRICHED EVENT DISPATCHED:")
-            if let contextData = event.data?["contextdata"] as? [String: Any] {
-                Log.debug(label: friendlyName, "   Context Data: \(contextData)")
+            if let contextdata = event.data?["contextdata"] as? [String: Any] {
+                Log.debug(label: friendlyName, "   Context Data: \(contextdata)")
                 
                 // Highlight enriched fields
-                if let notes = contextData["notes"] {
+                if let notes = contextdata["notes"] {
                     Log.debug(label: friendlyName, "   ✓ notes: \(notes)")
                 }
-                if let aepTimestamp = contextData["aep_timestamp"] {
+                if let aepTimestamp = contextdata["aep_timestamp"] {
                     Log.debug(label: friendlyName, "   ✓ aep_timestamp: \(aepTimestamp)")
                 }
-                if let isoTimestamp = contextData["iso_timestamp"] {
+                if let isoTimestamp = contextdata["iso_timestamp"] {
                     Log.debug(label: friendlyName, "   ✓ iso_timestamp: \(isoTimestamp)")
                 }
             }
         } else {
-            // This is the original track call from the app (or enriched by Rules Engine)
             let eventData = event.data ?? [:]
-            
-            Log.debug(label: friendlyName, "🚀 TRACK EVENT (after Rules Engine enrichment):")
-            Log.debug(label: friendlyName, "   Name: \(event.name)")
-            
+            let contextData = eventData["contextdata"] as? [String: Any] ?? [:]
+            let pretty = (
+                try? JSONSerialization
+                    .data(
+                        withJSONObject: contextData,
+                        options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes],
+                    )
+            )
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "\(contextData)"
             if let state = eventData["state"] as? String {
-                Log.debug(label: friendlyName, "   State: \(state)")
-            }
-            if let action = eventData["action"] as? String {
-                Log.debug(label: friendlyName, "   Action: \(action)")
-            }
-            
-            // Show enriched fields at root level
-            var rootFields: [String] = []
-            if let notes = eventData["notes"] as? String {
-                rootFields.append("notes=\(notes)")
-            }
-            if let timestamp = eventData["aep_timestamp"] as? String {
-                rootFields.append("aep_timestamp=\(timestamp)")
-            }
-            if let iso = eventData["iso_timestamp"] as? String {
-                rootFields.append("iso_timestamp=\(iso)")
-            }
-            
-            if !rootFields.isEmpty {
-                Log.debug(label: friendlyName, "   🚀 Enriched fields (root level): \(rootFields.joined(separator: ", "))")
-                Log.warning(label: friendlyName, "   🚀  These fields are at ROOT level and won't be sent in Analytics hit!")
-                Log.warning(label: friendlyName, "   🚀  Analytics only sends fields from 'contextdata' dictionary.")
-            }
-            
-            // Show what will actually be sent by Analytics
-            if let contextData = eventData["contextdata"] as? [String: Any] {
-                Log.debug(label: friendlyName, "   🚀 Context data (WILL be sent by Analytics): \(contextData)")
+                Log.debug(label: friendlyName, "🚀 trackState(\(state)) with processed contextData")
+            } else if let action = eventData["action"] as? String {
+                Log.debug(label: friendlyName, "🚀 trackAction(\(action)) with processed contextData")
             } else {
-                Log.debug(label: friendlyName, "   🚀 Context data: (empty)")
+                Log.debug(label: friendlyName, "🚀 trackEvent with processed contextData")
             }
+            Log.debug(label: friendlyName, "🚀 \(pretty)")
         }
     }
     
@@ -143,8 +124,8 @@ public class Airlock: NSObject, Extension {
         
         if type.contains("rulesEngine") || type.contains("rules") {
             Log.debug(label: friendlyName, "🚀 RULES EVENT: \(event.name)")
-            Log.debug(label: friendlyName, "   Type: \(type)")
-            Log.debug(label: friendlyName, "   Source: \(source)")
+            Log.debug(label: friendlyName, "🚀   Type: \(type)")
+            Log.debug(label: friendlyName, "🚀   Source: \(source)")
             if let data = event.data {
                 Log.debug(label: friendlyName, "   Data keys: \(Array(data.keys))")
             }
