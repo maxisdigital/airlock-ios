@@ -16,6 +16,11 @@ public class Airlock: NSObject, Extension {
         return ctx
     }()
 
+    /// Cache of recent track event data, keyed by event UUID string.
+    /// Used to look up the original payload when a rules consequence fires.
+    private var recentTrackEvents: [String: [String: Any]] = [:]
+    private let maxCachedEvents = 50
+
     public required init(runtime: ExtensionRuntime) {
         self.runtime = runtime
         super.init()
@@ -27,19 +32,11 @@ public class Airlock: NSObject, Extension {
             source: EventSource.responseContent,
             listener: handleRulesEngineResponse
         )
-        
-        // Listen to all genericTrack request events to log pre/post Airlock processing
+
         registerListener(
             type: EventType.genericTrack,
             source: EventSource.requestContent,
             listener: handleGenericTrackRequest
-        )
-        
-        // Listen to ALL events to debug rules engine behavior
-        registerListener(
-            type: EventType.wildcard,
-            source: EventSource.wildcard,
-            listener: handleWildcardEvent
         )
     }
 
@@ -53,118 +50,67 @@ public class Airlock: NSObject, Extension {
         return configState?.status == .set
     }
 
-    // MARK: - Rules Engine Response Handling
+    // MARK: - Track Event Caching
 
-    private func handleRulesEngineResponse(_ event: Event) {
-        guard let consequences = event.data?["triggeredconsequences"] as? [[String: Any]] else {
+    private func handleGenericTrackRequest(_ event: Event) {
+        guard event.name != "Airlock Processed Track" else {
+            Log.debug(label: friendlyName, "Airlock-enriched event dispatched")
             return
         }
 
-        Log.debug(label: friendlyName, "🚀 RULES ENGINE RESPONSE received with \(consequences.count) consequences")
+        // Cache the original event data so we can pass it to JS later
+        recentTrackEvents[event.id.uuidString] = event.data
 
-        for consequence in consequences {
-            guard let type = consequence["type"] as? String, type == "airlock",
-                  let detail = consequence["detail"] as? [String: Any],
-                  let script = detail["script"] as? String,
-                  detail["enabled"] as? Bool != false else {
-                continue
+        // Evict oldest entries if cache grows too large
+        if recentTrackEvents.count > maxCachedEvents {
+            let overflow = recentTrackEvents.count - maxCachedEvents
+            for key in recentTrackEvents.keys.prefix(overflow) {
+                recentTrackEvents.removeValue(forKey: key)
             }
-
-            Log.debug(label: friendlyName, "🚀 Processing Airlock consequence")
-            let eventData = detail["eventData"] as? [String: Any] ?? event.data ?? [:]
-            processAirlockAction(script: script, eventData: eventData)
         }
     }
-    
-    private func handleGenericTrackRequest(_ event: Event) {
-        // Log all genericTrack.requestContent events to show the flow
-        if event.name == "Airlock Processed Track" {
-            // This is an Airlock-enriched event
-            Log.debug(label: friendlyName, "🚀 AIRLOCK-ENRICHED EVENT DISPATCHED:")
-            if let contextdata = event.data?["contextdata"] as? [String: Any] {
-                Log.debug(label: friendlyName, "   Context Data: \(contextdata)")
-                
-                // Highlight enriched fields
-                if let notes = contextdata["notes"] {
-                    Log.debug(label: friendlyName, "   ✓ notes: \(notes)")
-                }
-                if let aepTimestamp = contextdata["aep_timestamp"] {
-                    Log.debug(label: friendlyName, "   ✓ aep_timestamp: \(aepTimestamp)")
-                }
-                if let isoTimestamp = contextdata["iso_timestamp"] {
-                    Log.debug(label: friendlyName, "   ✓ iso_timestamp: \(isoTimestamp)")
-                }
-            }
-        } else {
-            let eventData = event.data ?? [:]
-            let contextData = eventData["contextdata"] as? [String: Any] ?? [:]
-            let pretty = (
-                try? JSONSerialization
-                    .data(
-                        withJSONObject: contextData,
-                        options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes],
-                    )
-            )
-                .flatMap { String(data: $0, encoding: .utf8) } ?? "\(contextData)"
-            if let state = eventData["state"] as? String {
-                Log.debug(label: friendlyName, "🚀 trackState(\(state)) with processed contextData")
-            } else if let action = eventData["action"] as? String {
-                Log.debug(label: friendlyName, "🚀 trackAction(\(action)) with processed contextData")
-            } else {
-                Log.debug(label: friendlyName, "🚀 trackEvent with processed contextData")
-            }
-            Log.debug(label: friendlyName, "🚀 \(pretty)")
+
+    // MARK: - Rules Engine Response Handling
+
+    private func handleRulesEngineResponse(_ event: Event) {
+        guard let consequence = event.data?["triggeredconsequence"] as? [String: Any] else {
+            return
         }
-    }
-    
-    private func handleWildcardEvent(_ event: Event) {
-        // Only log rules engine and configuration events for debugging
-        let type = event.type
-        let source = event.source
-        
-        if type.contains("rulesEngine") || type.contains("rules") {
-            Log.debug(label: friendlyName, "🚀 RULES EVENT: \(event.name)")
-            Log.debug(label: friendlyName, "🚀   Type: \(type)")
-            Log.debug(label: friendlyName, "🚀   Source: \(source)")
-            if let data = event.data {
-                Log.debug(label: friendlyName, "   Data keys: \(Array(data.keys))")
-            }
+
+        guard let type = consequence["type"] as? String, type == "evaluate-rules",
+              let detail = consequence["detail"] as? [String: Any],
+              let script = detail["script"] as? String,
+              detail["enabled"] as? Bool != false else {
+            return
         }
-        
-        if type.contains("configuration") && source.contains("response") {
-            Log.debug(label: friendlyName, "🚀 CONFIG RESPONSE: \(event.name)")
-            if let data = event.data {
-                Log.debug(label: friendlyName, "   Has rules.url: \(data["rules.url"] != nil)")
-            }
+
+        // Look up the original track event data using the parent event ID
+        var eventData: [String: Any] = [:]
+        if let parentID = event.parentID?.uuidString,
+           let cached = recentTrackEvents[parentID] {
+            eventData = cached
+            recentTrackEvents.removeValue(forKey: parentID)
         }
+
+        Log.debug(label: friendlyName, "Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
+        processAirlockAction(script: script, eventData: eventData)
     }
 
     private func processAirlockAction(script: String, eventData: [String: Any]) {
         guard let result = evaluate(script: script, eventData: eventData) else {
-            // Script returned null/undefined — suppress the event
-            Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined - event suppressed")
+            Log.debug(label: friendlyName, "JavaScript returned null/undefined — event suppressed")
             return
         }
 
-        Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded - dispatching enriched event")
-        
+        Log.debug(label: friendlyName, "JavaScript evaluation succeeded — dispatching enriched event")
+
         let enrichedEvent = Event(
             name: "Airlock Processed Track",
             type: EventType.genericTrack,
             source: EventSource.requestContent,
             data: result
         )
-        
-        // Log the enriched data before dispatching
-        if let contextData = result["contextdata"] as? [String: Any] {
-            var highlights: [String] = []
-            if let notes = contextData["notes"] { highlights.append("notes=\(notes)") }
-            if let timestamp = contextData["aep_timestamp"] { highlights.append("aep_timestamp=\(timestamp)") }
-            if highlights.count > 0 {
-                Log.debug(label: friendlyName, "   Enriched fields: \(highlights.joined(separator: ", "))")
-            }
-        }
-        
+
         dispatch(event: enrichedEvent)
     }
 
@@ -177,7 +123,7 @@ public class Airlock: NSObject, Extension {
         let result = jsContext.evaluateScript(wrappedScript)
 
         if let exception = jsContext.exception {
-            Log.warning(label: friendlyName, "🚀 JS evaluation error: \(exception)")
+            Log.warning(label: friendlyName, "JS evaluation error: \(exception)")
             jsContext.exception = nil
             return nil
         }
