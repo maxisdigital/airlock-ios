@@ -6,7 +6,7 @@ public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
     public let name = "com.maxisdigital.airlock"
     public let friendlyName = "Airlock"
-    public static let extensionVersion = "0.1.0"
+    public static let extensionVersion = "0.2.1"
     public let metadata: [String: String]? = nil
 
     private lazy var jsContext: JSContext = {
@@ -54,7 +54,7 @@ public class Airlock: NSObject, Extension {
 
     private func handleGenericTrackRequest(_ event: Event) {
         guard event.name != "Airlock Processed Track" else {
-            Log.debug(label: friendlyName, "Airlock-enriched event dispatched")
+            Log.debug(label: friendlyName, "🚀 Airlock-enriched event dispatched")
             return
         }
 
@@ -77,20 +77,36 @@ public class Airlock: NSObject, Extension {
             return
         }
 
-        guard let type = consequence["type"] as? String, type == "evaluate-rules",
-              let detail = consequence["detail"] as? [String: Any],
-              let script = detail["script"] as? String,
-              detail["enabled"] as? Bool != false else {
+        guard let type = consequence["type"] as? String else {
+            Log.debug(label: friendlyName, "🚀 Consequence missing 'type' field")
+            return
+        }
+        guard type == "evaluate-rules" else {
+            Log.debug(label: friendlyName, "🚀 Skipping consequence of unrecognised type: \(type)")
+            return
+        }
+        guard let detail = consequence["detail"] as? [String: Any] else {
+            Log.debug(label: friendlyName, "🚀 Consequence 'detail' missing or not castable to [String: Any]")
+            return
+        }
+        guard let script = detail["script"] as? String else {
+            Log.debug(label: friendlyName, "🚀 Consequence detail missing 'script'. Detail keys: \(Array(detail.keys))")
+            return
+        }
+        guard detail["enabled"] as? Bool != false else {
+            Log.debug(label: friendlyName, "🚀 Consequence is disabled — skipping")
             return
         }
 
-        // Look up the original track event data using the parent event ID
-        var eventData: [String: Any] = [:]
-        if let parentID = event.parentID?.uuidString,
-           let cached = recentTrackEvents[parentID] {
-            eventData = cached
-            recentTrackEvents.removeValue(forKey: parentID)
+        // Look up the original track event data using the parent event ID.
+        // If no cached data is found the triggering event was not a raw track call
+        // (e.g. it was already an Airlock-enriched re-dispatch) — skip it to avoid double-processing.
+        guard let parentID = event.parentID?.uuidString,
+              let eventData = recentTrackEvents[parentID] else {
+            Log.debug(label: friendlyName, "No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
+            return
         }
+        recentTrackEvents.removeValue(forKey: parentID)
 
         Log.debug(label: friendlyName, "Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
         processAirlockAction(script: script, eventData: eventData)
@@ -98,11 +114,11 @@ public class Airlock: NSObject, Extension {
 
     private func processAirlockAction(script: String, eventData: [String: Any]) {
         guard let result = evaluate(script: script, eventData: eventData) else {
-            Log.debug(label: friendlyName, "JavaScript returned null/undefined — event suppressed")
+            Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined — event suppressed")
             return
         }
 
-        Log.debug(label: friendlyName, "JavaScript evaluation succeeded — dispatching enriched event")
+        Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded — dispatching enriched event")
 
         let enrichedEvent = Event(
             name: "Airlock Processed Track",
@@ -123,7 +139,7 @@ public class Airlock: NSObject, Extension {
         let result = jsContext.evaluateScript(wrappedScript)
 
         if let exception = jsContext.exception {
-            Log.warning(label: friendlyName, "JS evaluation error: \(exception)")
+            Log.warning(label: friendlyName, "🚀 JS evaluation error: \(exception)")
             jsContext.exception = nil
             return nil
         }
