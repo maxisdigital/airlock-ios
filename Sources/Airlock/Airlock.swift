@@ -109,10 +109,11 @@ public class Airlock: NSObject, Extension {
         recentTrackEvents.removeValue(forKey: parentID)
 
         Log.debug(label: friendlyName, "Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
-        processAirlockAction(script: script, eventData: eventData)
+        processAirlockAction(script: script, eventData: eventData, event: event)
     }
 
-    private func processAirlockAction(script: String, eventData: [String: Any]) {
+    private func processAirlockAction(script: String, eventData: [String: Any], event: Event) {
+        injectSharedState(for: event)
         guard let result = evaluate(script: script, eventData: eventData) else {
             Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined — event suppressed")
             return
@@ -130,12 +131,41 @@ public class Airlock: NSObject, Extension {
         dispatch(event: enrichedEvent)
     }
 
+    // MARK: - Shared State Injection
+
+    /// Reads shared state from all registered extensions and injects it into the JS context
+    /// as a `sharedState` object keyed by lowercased friendly name.
+    private func injectSharedState(for event: Event) {
+        var context: [String: Any] = [:]
+
+        guard let hubValue = getSharedState(
+            extensionName: "com.adobe.module.eventhub",
+            event: event
+        )?.value,
+              let hubState = hubValue["extensions"] as? [String: [String: Any]] else {
+            jsContext.setObject(context, forKeyedSubscript: "sharedState" as NSString)
+            return
+        }
+
+        for (extensionName, metadata) in hubState {
+            guard extensionName != name else { continue }
+            let friendly = (metadata["friendlyName"] as? String) ?? extensionName
+            let jsKey = friendly.replacingOccurrences(of: " ", with: "").lowercased()
+            if let state = getSharedState(extensionName: extensionName, event: event)?.value {
+                context[jsKey] = state
+            }
+        }
+
+        Log.debug(label: friendlyName, "🚀 Injected sharedState keys: \(Array(context.keys).sorted())")
+        jsContext.setObject(context, forKeyedSubscript: "sharedState" as NSString)
+    }
+
     // MARK: - JavaScript Evaluation
 
     private func evaluate(script: String, eventData: [String: Any]) -> [String: Any]? {
         jsContext.setObject(eventData, forKeyedSubscript: "event" as NSString)
 
-        let wrappedScript = "(function(event) { \(script) })(event);"
+        let wrappedScript = "(function(event, sharedState) { \(script) })(event, sharedState);"
         let result = jsContext.evaluateScript(wrappedScript)
 
         if let exception = jsContext.exception {
