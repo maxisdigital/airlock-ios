@@ -11,8 +11,48 @@ public class Airlock: NSObject, Extension {
 
     private lazy var jsContext: JSContext = {
         let ctx = JSContext()!
-        // Sandbox: remove access to timers and global state
-        ctx.evaluateScript("var setTimeout = undefined; var setInterval = undefined;")
+Ye
+        ctx.evaluateScript("""
+        // ── Disable dynamic code execution ──
+        var eval = undefined;
+        var Function = undefined;
+        var setTimeout = undefined;
+        var setInterval = undefined;
+        var setImmediate = undefined;
+
+        // ── Freeze all built-in prototypes (prevents prototype pollution) ──
+        Object.freeze(Object.prototype);
+        Object.freeze(Array.prototype);
+        Object.freeze(String.prototype);
+        Object.freeze(Number.prototype);
+        Object.freeze(Boolean.prototype);
+        Object.freeze(Date.prototype);
+        Object.freeze(RegExp.prototype);
+        Object.freeze(Error.prototype);
+        Object.freeze(Function.prototype);
+
+        // ── Block constructor chain escape to Function ──
+        Object.defineProperty(Object.prototype, 'constructor', {
+            value: undefined, writable: false, configurable: false
+        });
+
+        // ── Remove dangerous reflection/introspection APIs ──
+        delete Object.getPrototypeOf;
+        delete Object.setPrototypeOf;
+        delete Object.defineProperty;
+        delete Object.defineProperties;
+        delete Object.getOwnPropertyDescriptor;
+        delete Object.getOwnPropertyDescriptors;
+        delete Object.freeze;
+        delete Object.seal;
+        delete Object.preventExtensions;
+        """)
+
+        ctx.exceptionHandler = { [weak self] _, exception in
+            guard let self = self else { return }
+            Log.error(label: self.friendlyName, "Uncaught JSContext exception: \(exception?.description ?? "unknown")")
+        }
+
         return ctx
     }()
 
