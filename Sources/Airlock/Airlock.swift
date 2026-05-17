@@ -11,16 +11,15 @@ public class Airlock: NSObject, Extension {
 
     private lazy var jsContext: JSContext = {
         let ctx = JSContext()!
-Ye
         ctx.evaluateScript("""
-        // ── Disable dynamic code execution ──
-        var eval = undefined;
-        var Function = undefined;
-        var setTimeout = undefined;
-        var setInterval = undefined;
-        var setImmediate = undefined;
+        // ── Block constructor chain escape to Function ──
+        // Must run BEFORE freezing Object.prototype (can't modify a frozen object)
+        Object.defineProperty(Object.prototype, 'constructor', {
+            value: undefined, writable: false, configurable: false
+        });
 
         // ── Freeze all built-in prototypes (prevents prototype pollution) ──
+        // Must run BEFORE disabling Function/eval so Function.prototype is still reachable
         Object.freeze(Object.prototype);
         Object.freeze(Array.prototype);
         Object.freeze(String.prototype);
@@ -30,11 +29,6 @@ Ye
         Object.freeze(RegExp.prototype);
         Object.freeze(Error.prototype);
         Object.freeze(Function.prototype);
-
-        // ── Block constructor chain escape to Function ──
-        Object.defineProperty(Object.prototype, 'constructor', {
-            value: undefined, writable: false, configurable: false
-        });
 
         // ── Remove dangerous reflection/introspection APIs ──
         delete Object.getPrototypeOf;
@@ -46,7 +40,18 @@ Ye
         delete Object.freeze;
         delete Object.seal;
         delete Object.preventExtensions;
+
+        // ── Disable dynamic code execution ──
+        // Must run AFTER freezing prototypes (Function.prototype needs to be reachable above)
+        var eval = undefined;
+        var Function = undefined;
+        var setTimeout = undefined;
+        var setInterval = undefined;
+        var setImmediate = undefined;
         """)
+
+        // Clear any stale exception from sandbox setup
+        ctx.exception = nil
 
         ctx.exceptionHandler = { [weak self] _, exception in
             guard let self = self else { return }
@@ -143,12 +148,12 @@ Ye
         // (e.g. it was already an Airlock-enriched re-dispatch) — skip it to avoid double-processing.
         guard let parentID = event.parentID?.uuidString,
               let eventData = recentTrackEvents[parentID] else {
-            Log.debug(label: friendlyName, "No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
+            Log.debug(label: friendlyName, "🚀 No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
             return
         }
         recentTrackEvents.removeValue(forKey: parentID)
 
-        Log.debug(label: friendlyName, "Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
+        Log.debug(label: friendlyName, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
         processAirlockAction(script: script, eventData: eventData, event: event)
     }
 
