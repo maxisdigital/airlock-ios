@@ -103,6 +103,8 @@ public class Airlock: NSObject, Extension {
             return
         }
 
+        Log.debug(label: friendlyName, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
+
         // Cache the original event data so we can pass it to JS later
         recentTrackEvents[event.id.uuidString] = event.data
 
@@ -159,12 +161,23 @@ public class Airlock: NSObject, Extension {
 
     private func processAirlockAction(script: String, eventData: [String: Any], event: Event) {
         injectSharedState(for: event)
-        guard let result = evaluate(script: script, eventData: eventData) else {
+
+        // Determine original event type from cached data
+        let originalType = eventData.keys.contains("action") ? "trackAction" : "trackState"
+
+        // Inject Airlock metadata into event data before JS evaluation
+        var enrichedEventData = eventData
+        var contextdata = enrichedEventData["contextdata"] as? [String: Any] ?? [:]
+        contextdata["airlock"] = Self.extensionVersion
+        contextdata["airlock_type"] = originalType
+        enrichedEventData["contextdata"] = contextdata
+
+        guard let result = evaluate(script: script, eventData: enrichedEventData) else {
             Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined — event suppressed")
             return
         }
 
-        Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded — dispatching enriched event")
+        Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded — result keys: \(Array(result.keys)), dispatching enriched event (\(originalType))")
 
         let enrichedEvent = Event(
             name: "Airlock Processed Track",
