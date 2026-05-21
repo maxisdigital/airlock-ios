@@ -111,8 +111,8 @@ public class Airlock: NSObject, Extension {
         recentTrackEvents[eventID] = event.data
         recentTrackEventOrder.append(eventID)
 
-        // Evict oldest entries if cache grows too large
-        while recentTrackEventOrder.count > maxCachedEvents {
+        // Evict the oldest entry if the cache is full
+        if recentTrackEventOrder.count > maxCachedEvents {
             let oldestID = recentTrackEventOrder.removeFirst()
             recentTrackEvents.removeValue(forKey: oldestID)
         }
@@ -155,7 +155,9 @@ public class Airlock: NSObject, Extension {
             return
         }
         recentTrackEvents.removeValue(forKey: parentID)
-        recentTrackEventOrder.removeAll { $0 == parentID }
+        if let index = recentTrackEventOrder.firstIndex(of: parentID) {
+            recentTrackEventOrder.remove(at: index)
+        }
 
         Log.debug(label: friendlyName, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
         processAirlockAction(script: script, eventData: eventData, event: event)
