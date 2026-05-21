@@ -64,6 +64,7 @@ public class Airlock: NSObject, Extension {
     /// Cache of recent track event data, keyed by event UUID string.
     /// Used to look up the original payload when a rules consequence fires.
     private var recentTrackEvents: [String: [String: Any]] = [:]
+    private var recentTrackEventOrder: [String] = []
     private let maxCachedEvents = 50
 
     public required init(runtime: ExtensionRuntime) {
@@ -106,14 +107,14 @@ public class Airlock: NSObject, Extension {
         Log.debug(label: friendlyName, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
 
         // Cache the original event data so we can pass it to JS later
-        recentTrackEvents[event.id.uuidString] = event.data
+        let eventID = event.id.uuidString
+        recentTrackEvents[eventID] = event.data
+        recentTrackEventOrder.append(eventID)
 
         // Evict oldest entries if cache grows too large
-        if recentTrackEvents.count > maxCachedEvents {
-            let overflow = recentTrackEvents.count - maxCachedEvents
-            for key in recentTrackEvents.keys.prefix(overflow) {
-                recentTrackEvents.removeValue(forKey: key)
-            }
+        while recentTrackEventOrder.count > maxCachedEvents {
+            let oldestID = recentTrackEventOrder.removeFirst()
+            recentTrackEvents.removeValue(forKey: oldestID)
         }
     }
 
@@ -154,6 +155,7 @@ public class Airlock: NSObject, Extension {
             return
         }
         recentTrackEvents.removeValue(forKey: parentID)
+        recentTrackEventOrder.removeAll { $0 == parentID }
 
         Log.debug(label: friendlyName, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
         processAirlockAction(script: script, eventData: eventData, event: event)
@@ -222,6 +224,7 @@ public class Airlock: NSObject, Extension {
 
     private func evaluate(script: String, eventData: [String: Any]) -> [String: Any]? {
         jsContext.setObject(eventData, forKeyedSubscript: "event" as NSString)
+        jsContext.exception = nil
 
         let wrappedScript = "(function(event, sharedState) { \(script) })(event, sharedState);"
         let result = jsContext.evaluateScript(wrappedScript)

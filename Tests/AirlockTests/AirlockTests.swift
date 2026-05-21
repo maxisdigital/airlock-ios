@@ -3,6 +3,6 @@ import XCTest
 
 final class AirlockTests: XCTestCase {
     func testExtensionVersion() {
-        XCTAssertEqual(Airlock.extensionVersion, "0.1.0")
+        XCTAssertEqual(Airlock.extensionVersion, "0.2.4")
     }
 }
