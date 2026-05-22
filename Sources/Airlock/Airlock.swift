@@ -131,30 +131,33 @@ public class Airlock: NSObject, Extension {
     // MARK: - Rules Engine Response Handling
 
     private func handleRulesEngineResponse(_ event: Event) {
-        queue.sync {
+        // Build the enriched event inside the lock (protects jsContext and event cache),
+        // then dispatch outside it — avoiding a potential deadlock if the SDK ever
+        // re-enters our listeners synchronously from within dispatch().
+        let enrichedEvent: Event? = queue.sync {
             guard let consequence = event.data?["triggeredconsequence"] as? [String: Any] else {
-                return
+                return nil
             }
 
             guard let type = consequence["type"] as? String else {
                 Log.debug(label: self.friendlyName, "🚀 Consequence missing 'type' field")
-                return
+                return nil
             }
             guard type == "evaluate-rules" else {
                 Log.debug(label: self.friendlyName, "🚀 Skipping consequence of unrecognised type: \(type)")
-                return
+                return nil
             }
             guard let detail = consequence["detail"] as? [String: Any] else {
                 Log.debug(label: self.friendlyName, "🚀 Consequence 'detail' missing or not castable to [String: Any]")
-                return
+                return nil
             }
             guard let script = detail["script"] as? String else {
                 Log.debug(label: self.friendlyName, "🚀 Consequence detail missing 'script'. Detail keys: \(Array(detail.keys))")
-                return
+                return nil
             }
             guard detail["enabled"] as? Bool != false else {
                 Log.debug(label: self.friendlyName, "🚀 Consequence is disabled — skipping")
-                return
+                return nil
             }
 
             // Look up the original track event data using the parent event ID.
@@ -163,7 +166,7 @@ public class Airlock: NSObject, Extension {
             guard let parentID = event.parentID?.uuidString,
                   let eventData = self.recentTrackEvents[parentID] else {
                 Log.debug(label: self.friendlyName, "🚀 No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
-                return
+                return nil
             }
             self.recentTrackEvents.removeValue(forKey: parentID)
             if let index = self.recentTrackEventOrder.firstIndex(of: parentID) {
@@ -171,11 +174,17 @@ public class Airlock: NSObject, Extension {
             }
 
             Log.debug(label: self.friendlyName, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
-            self.processAirlockAction(script: script, eventData: eventData, event: event)
+            return self.buildEnrichedEvent(script: script, eventData: eventData, event: event)
+        }
+
+        if let enrichedEvent {
+            dispatch(event: enrichedEvent)
         }
     }
 
-    private func processAirlockAction(script: String, eventData: [String: Any], event: Event) {
+    /// Evaluates the JS rule and returns the enriched Event to dispatch, or nil to suppress.
+    /// Must only be called from within `queue`.
+    private func buildEnrichedEvent(script: String, eventData: [String: Any], event: Event) -> Event? {
         injectSharedState(for: event)
 
         // Determine original event type from cached data
@@ -190,19 +199,17 @@ public class Airlock: NSObject, Extension {
 
         guard let result = evaluate(script: script, eventData: enrichedEventData) else {
             Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined — event suppressed")
-            return
+            return nil
         }
 
         Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded — result keys: \(Array(result.keys)), dispatching enriched event (\(originalType))")
 
-        let enrichedEvent = Event(
+        return Event(
             name: "Airlock Processed Track",
             type: EventType.genericTrack,
             source: EventSource.requestContent,
             data: result
         )
-
-        dispatch(event: enrichedEvent)
     }
 
     // MARK: - Shared State Injection
