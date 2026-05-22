@@ -9,7 +9,34 @@ public class Airlock: NSObject, Extension {
     public static let extensionVersion = "0.2.4"
     public let metadata: [String: String]? = nil
 
-    private lazy var jsContext: JSContext = {
+    private lazy var jsContext: JSContext = makeJSContext()
+
+    /// Cache of recent track event data, keyed by event UUID string.
+    /// Used to look up the original payload when a rules consequence fires.
+    private var recentTrackEvents: [String: [String: Any]] = [:]
+    private var recentTrackEventOrder: [String] = []
+    private let maxCachedEvents = 50
+
+    /// Serial queue serialising all access to `jsContext` and the track event cache.
+    /// AEPCore's EventHub delivers events one-at-a-time per extension, but an explicit
+    /// queue makes the thread-safety contract self-documenting and safe against any
+    /// future changes to SDK threading behaviour.
+    private let queue = DispatchQueue(label: "com.maxisdigital.airlock")
+
+    /// Maximum time (in seconds) allowed for a single JS script evaluation.
+    private let jsEvaluationTimeout: TimeInterval = 2.0
+
+    /// Concurrent queue for JS script execution. Concurrent so that a timed-out
+    /// (stuck) evaluation does not block a fresh evaluation after context reset.
+    private let evaluationQueue = DispatchQueue(
+        label: "com.maxisdigital.airlock.evaluation",
+        attributes: .concurrent
+    )
+
+    // MARK: - JSContext Lifecycle
+
+    /// Creates a sandboxed JSContext. Called at initialisation and after a timeout reset.
+    private func makeJSContext() -> JSContext {
         let ctx = JSContext()!
         ctx.evaluateScript("""
         // ── Block constructor chain escape to Function ──
@@ -59,19 +86,7 @@ public class Airlock: NSObject, Extension {
         }
 
         return ctx
-    }()
-
-    /// Cache of recent track event data, keyed by event UUID string.
-    /// Used to look up the original payload when a rules consequence fires.
-    private var recentTrackEvents: [String: [String: Any]] = [:]
-    private var recentTrackEventOrder: [String] = []
-    private let maxCachedEvents = 50
-
-    /// Serial queue serialising all access to `jsContext` and the track event cache.
-    /// AEPCore's EventHub delivers events one-at-a-time per extension, but an explicit
-    /// queue makes the thread-safety contract self-documenting and safe against any
-    /// future changes to SDK threading behaviour.
-    private let queue = DispatchQueue(label: "com.maxisdigital.airlock")
+    }
 
     public required init(runtime: ExtensionRuntime) {
         self.runtime = runtime
@@ -244,18 +259,42 @@ public class Airlock: NSObject, Extension {
     // MARK: - JavaScript Evaluation
 
     private func evaluate(script: String, eventData: [String: Any]) -> [String: Any]? {
-        jsContext.setObject(eventData, forKeyedSubscript: "event" as NSString)
-        jsContext.exception = nil
+        // Snapshot the current context. If a timeout fires and jsContext is reset,
+        // the stuck evaluation on evaluationQueue retains the old context until it
+        // finishes naturally; fresh evaluations pick up the new context.
+        let ctx = jsContext
+        ctx.setObject(eventData, forKeyedSubscript: "event" as NSString)
+        ctx.exception = nil
 
         let wrappedScript = "(function(event, sharedState) { \(script) })(event, sharedState);"
-        let result = jsContext.evaluateScript(wrappedScript)
 
-        if let exception = jsContext.exception {
-            Log.warning(label: friendlyName, "🚀 JS evaluation error: \(exception)")
-            jsContext.exception = nil
+        var evaluationResult: [String: Any]?
+        var evaluationError: String?
+        let group = DispatchGroup()
+        group.enter()
+
+        evaluationQueue.async {
+            let jsResult = ctx.evaluateScript(wrappedScript)
+            if let exception = ctx.exception {
+                evaluationError = exception.description
+                ctx.exception = nil
+            } else {
+                evaluationResult = jsResult?.toDictionary() as? [String: Any]
+            }
+            group.leave()
+        }
+
+        if group.wait(timeout: .now() + jsEvaluationTimeout) == .timedOut {
+            Log.warning(label: friendlyName, "🚀 JS evaluation timed out after \(jsEvaluationTimeout)s — resetting context")
+            jsContext = makeJSContext()
             return nil
         }
 
-        return result?.toDictionary() as? [String: Any]
+        if let error = evaluationError {
+            Log.warning(label: friendlyName, "🚀 JS evaluation error: \(error)")
+            return nil
+        }
+
+        return evaluationResult
     }
 }
