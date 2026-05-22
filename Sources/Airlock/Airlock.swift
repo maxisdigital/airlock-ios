@@ -145,17 +145,14 @@ public class Airlock: NSObject, Extension {
     // MARK: - Track Event Caching
 
     private func handleGenericTrackRequest(_ event: Event) {
-        guard event.name != "Airlock Processed Track" else {
-            log(.debug, "🚀 Airlock-enriched event dispatched")
-            return
-        }
-
-        log(.debug, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
+        guard event.name != "Airlock Processed Track" else { return }
 
         let eventID = event.id.uuidString
         let eventData = event.data
 
         queue.sync {
+            self.log(.debug, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
+
             // Cache the original event data so we can pass it to JS later
             self.recentTrackEvents[eventID] = eventData
             self.recentTrackEventOrder.append(eventID)
