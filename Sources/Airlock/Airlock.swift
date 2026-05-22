@@ -200,7 +200,8 @@ public class Airlock: NSObject, Extension {
     /// Evaluates the JS rule and returns the enriched Event to dispatch, or nil to suppress.
     /// Must only be called from within `queue`.
     private func buildEnrichedEvent(script: String, eventData: [String: Any], event: Event) -> Event? {
-        injectSharedState(for: event)
+        let ctx = jsContext
+        injectSharedState(into: ctx, for: event)
 
         // Determine original event type from cached data
         let originalType = eventData.keys.contains("action") ? "trackAction" : "trackState"
@@ -212,7 +213,7 @@ public class Airlock: NSObject, Extension {
         contextdata["airlock_type"] = originalType
         enrichedEventData["contextdata"] = contextdata
 
-        guard let result = evaluate(script: script, eventData: enrichedEventData) else {
+        guard let result = evaluate(script: script, eventData: enrichedEventData, context: ctx) else {
             Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined — event suppressed")
             return nil
         }
@@ -231,7 +232,7 @@ public class Airlock: NSObject, Extension {
 
     /// Reads shared state from all registered extensions and injects it into the JS context
     /// as a `sharedState` object keyed by lowercased friendly name.
-    private func injectSharedState(for event: Event) {
+    private func injectSharedState(into ctx: JSContext, for event: Event) {
         var context: [String: Any] = [:]
 
         guard let hubValue = getSharedState(
@@ -239,7 +240,7 @@ public class Airlock: NSObject, Extension {
             event: event
         )?.value,
               let hubState = hubValue["extensions"] as? [String: [String: Any]] else {
-            jsContext.setObject(context, forKeyedSubscript: "sharedState" as NSString)
+            ctx.setObject(context, forKeyedSubscript: "sharedState" as NSString)
             return
         }
 
@@ -253,16 +254,12 @@ public class Airlock: NSObject, Extension {
         }
 
         Log.debug(label: friendlyName, "🚀 Injected sharedState keys: \(Array(context.keys).sorted())")
-        jsContext.setObject(context, forKeyedSubscript: "sharedState" as NSString)
+        ctx.setObject(context, forKeyedSubscript: "sharedState" as NSString)
     }
 
     // MARK: - JavaScript Evaluation
 
-    private func evaluate(script: String, eventData: [String: Any]) -> [String: Any]? {
-        // Snapshot the current context. If a timeout fires and jsContext is reset,
-        // the stuck evaluation on evaluationQueue retains the old context until it
-        // finishes naturally; fresh evaluations pick up the new context.
-        let ctx = jsContext
+    private func evaluate(script: String, eventData: [String: Any], context ctx: JSContext) -> [String: Any]? {
         ctx.setObject(eventData, forKeyedSubscript: "event" as NSString)
         ctx.exception = nil
 
