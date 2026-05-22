@@ -213,18 +213,33 @@ public class Airlock: NSObject, Extension {
         contextdata["airlock_type"] = originalType
         enrichedEventData["contextdata"] = contextdata
 
-        guard let result = evaluate(script: script, eventData: enrichedEventData, context: ctx) else {
+        guard let outcome = evaluate(script: script, eventData: enrichedEventData, context: ctx) else {
             Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined — event suppressed")
             return nil
         }
 
-        Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded — result keys: \(Array(result.keys)), dispatching enriched event (\(originalType))")
+        var resultData: [String: Any]
+        switch outcome {
+        case .success(var data):
+            var cd = data["contextdata"] as? [String: Any] ?? [:]
+            cd["airlock.status"] = "ok"
+            data["contextdata"] = cd
+            resultData = data
+            Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded — dispatching enriched event (\(originalType))")
+        case .scriptError(var data, let errorMessage):
+            var cd = data["contextdata"] as? [String: Any] ?? [:]
+            cd["airlock.status"] = "error"
+            cd["airlock.error"] = errorMessage
+            data["contextdata"] = cd
+            resultData = data
+            Log.debug(label: friendlyName, "🚀 Script error — passing original event through (\(originalType))")
+        }
 
         return Event(
             name: "Airlock Processed Track",
             type: EventType.genericTrack,
             source: EventSource.requestContent,
-            data: result
+            data: resultData
         )
     }
 
@@ -259,7 +274,14 @@ public class Airlock: NSObject, Extension {
 
     // MARK: - JavaScript Evaluation
 
-    private func evaluate(script: String, eventData: [String: Any], context ctx: JSContext) -> [String: Any]? {
+    private enum JSEvaluationOutcome {
+        /// Script ran and returned a result dictionary.
+        case success([String: Any])
+        /// Script threw an exception; original event data is passed through unchanged.
+        case scriptError([String: Any], errorMessage: String)
+    }
+
+    private func evaluate(script: String, eventData: [String: Any], context ctx: JSContext) -> JSEvaluationOutcome? {
         ctx.setObject(eventData, forKeyedSubscript: "event" as NSString)
         ctx.exception = nil
 
@@ -289,9 +311,9 @@ public class Airlock: NSObject, Extension {
 
         if let error = evaluationError {
             Log.warning(label: friendlyName, "🚀 JS evaluation error: \(error)")
-            return nil
+            return .scriptError(eventData, errorMessage: error)
         }
 
-        return evaluationResult
+        return evaluationResult.map { .success($0) }
     }
 }
