@@ -17,6 +17,10 @@ public class Airlock: NSObject, Extension {
     private var recentTrackEventOrder: [String] = []
     private let maxCachedEvents = 50
 
+    /// Extension-specific log level read from Launch configuration shared state.
+    /// Only written inside `queue`; read by `log(_:_:)` which is also called inside `queue`.
+    private var configuredLogLevel: LogLevel = .error
+
     /// Serial queue serialising all access to `jsContext` and the track event cache.
     /// AEPCore's EventHub delivers events one-at-a-time per extension, but an explicit
     /// queue makes the thread-safety contract self-documenting and safe against any
@@ -32,6 +36,27 @@ public class Airlock: NSObject, Extension {
         label: "com.maxisdigital.airlock.evaluation",
         attributes: .concurrent
     )
+
+    // MARK: - Logging
+
+    /// Filters log output by the extension-specific `configuredLogLevel`.
+    /// Uses `@autoclosure` so string interpolation is skipped when the message is filtered out.
+    private func log(_ level: LogLevel, _ message: @autoclosure () -> String) {
+        guard level.rawValue <= configuredLogLevel.rawValue else { return }
+        switch level {
+        case .error: Log.error(label: friendlyName, message())
+        case .warning: Log.warning(label: friendlyName, message())
+        default: Log.debug(label: friendlyName, message())
+        }
+    }
+
+    private func parseLogLevel(_ value: String?) -> LogLevel {
+        switch value {
+        case "debug": return .debug
+        case "warning": return .warning
+        default: return .error
+        }
+    }
 
     // MARK: - JSContext Lifecycle
 
@@ -121,11 +146,11 @@ public class Airlock: NSObject, Extension {
 
     private func handleGenericTrackRequest(_ event: Event) {
         guard event.name != "Airlock Processed Track" else {
-            Log.debug(label: friendlyName, "🚀 Airlock-enriched event dispatched")
+            log(.debug, "🚀 Airlock-enriched event dispatched")
             return
         }
 
-        Log.debug(label: friendlyName, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
+        log(.debug, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
 
         let eventID = event.id.uuidString
         let eventData = event.data
@@ -150,28 +175,40 @@ public class Airlock: NSObject, Extension {
         // then dispatch outside it — avoiding a potential deadlock if the SDK ever
         // re-enters our listeners synchronously from within dispatch().
         let enrichedEvent: Event? = queue.sync {
+            // Read Airlock configuration from Launch shared state
+            let config = self.getSharedState(
+                extensionName: "com.adobe.module.configuration",
+                event: event
+            )?.value
+            self.configuredLogLevel = self.parseLogLevel(config?["airlock.logLevel"] as? String)
+
+            guard config?["airlock.enabled"] as? Bool != false else {
+                self.log(.debug, "🚀 Airlock is disabled — skipping rule evaluation")
+                return nil
+            }
+
             guard let consequence = event.data?["triggeredconsequence"] as? [String: Any] else {
                 return nil
             }
 
             guard let type = consequence["type"] as? String else {
-                Log.debug(label: self.friendlyName, "🚀 Consequence missing 'type' field")
+                self.log(.debug, "🚀 Consequence missing 'type' field")
                 return nil
             }
             guard type == "evaluate-rules" else {
-                Log.debug(label: self.friendlyName, "🚀 Skipping consequence of unrecognised type: \(type)")
+                self.log(.debug, "🚀 Skipping consequence of unrecognised type: \(type)")
                 return nil
             }
             guard let detail = consequence["detail"] as? [String: Any] else {
-                Log.debug(label: self.friendlyName, "🚀 Consequence 'detail' missing or not castable to [String: Any]")
+                self.log(.debug, "🚀 Consequence 'detail' missing or not castable to [String: Any]")
                 return nil
             }
             guard let script = detail["script"] as? String else {
-                Log.debug(label: self.friendlyName, "🚀 Consequence detail missing 'script'. Detail keys: \(Array(detail.keys))")
+                self.log(.debug, "🚀 Consequence detail missing 'script'. Detail keys: \(Array(detail.keys))")
                 return nil
             }
             guard detail["enabled"] as? Bool != false else {
-                Log.debug(label: self.friendlyName, "🚀 Consequence is disabled — skipping")
+                self.log(.debug, "🚀 Consequence is disabled — skipping")
                 return nil
             }
 
@@ -180,7 +217,7 @@ public class Airlock: NSObject, Extension {
             // (e.g. it was already an Airlock-enriched re-dispatch) — skip it to avoid double-processing.
             guard let parentID = event.parentID?.uuidString,
                   let eventData = self.recentTrackEvents[parentID] else {
-                Log.debug(label: self.friendlyName, "🚀 No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
+                self.log(.debug, "🚀 No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
                 return nil
             }
             self.recentTrackEvents.removeValue(forKey: parentID)
@@ -188,7 +225,7 @@ public class Airlock: NSObject, Extension {
                 self.recentTrackEventOrder.remove(at: index)
             }
 
-            Log.debug(label: self.friendlyName, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
+            self.log(.debug, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
             return self.buildEnrichedEvent(script: script, eventData: eventData, event: event)
         }
 
@@ -214,7 +251,7 @@ public class Airlock: NSObject, Extension {
         enrichedEventData["contextdata"] = contextdata
 
         guard let outcome = evaluate(script: script, eventData: enrichedEventData, context: ctx) else {
-            Log.debug(label: friendlyName, "🚀 JavaScript returned null/undefined — event suppressed")
+            log(.debug, "🚀 JavaScript returned null/undefined — event suppressed")
             return nil
         }
 
@@ -225,14 +262,14 @@ public class Airlock: NSObject, Extension {
             cd["airlock.status"] = "ok"
             data["contextdata"] = cd
             resultData = data
-            Log.debug(label: friendlyName, "🚀 JavaScript evaluation succeeded — dispatching enriched event (\(originalType))")
+            log(.debug, "🚀 JavaScript evaluation succeeded — dispatching enriched event (\(originalType))")
         case .scriptError(var data, let errorMessage):
             var cd = data["contextdata"] as? [String: Any] ?? [:]
             cd["airlock.status"] = "error"
             cd["airlock.error"] = errorMessage
             data["contextdata"] = cd
             resultData = data
-            Log.debug(label: friendlyName, "🚀 Script error — passing original event through (\(originalType))")
+            log(.debug, "🚀 Script error — passing original event through (\(originalType))")
         }
 
         return Event(
@@ -268,7 +305,7 @@ public class Airlock: NSObject, Extension {
             }
         }
 
-        Log.debug(label: friendlyName, "🚀 Injected sharedState keys: \(Array(context.keys).sorted())")
+        log(.debug, "🚀 Injected sharedState keys: \(Array(context.keys).sorted())")
         ctx.setObject(context, forKeyedSubscript: "sharedState" as NSString)
     }
 
@@ -304,13 +341,13 @@ public class Airlock: NSObject, Extension {
         }
 
         if group.wait(timeout: .now() + jsEvaluationTimeout) == .timedOut {
-            Log.warning(label: friendlyName, "🚀 JS evaluation timed out after \(jsEvaluationTimeout)s — resetting context")
+            log(.warning, "🚀 JS evaluation timed out after \(jsEvaluationTimeout)s — resetting context")
             jsContext = makeJSContext()
             return nil
         }
 
         if let error = evaluationError {
-            Log.warning(label: friendlyName, "🚀 JS evaluation error: \(error)")
+            log(.warning, "🚀 JS evaluation error: \(error)")
             return .scriptError(eventData, errorMessage: error)
         }
 
