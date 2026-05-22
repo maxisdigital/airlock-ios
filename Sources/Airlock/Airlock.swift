@@ -82,7 +82,7 @@ public class Airlock: NSObject, Extension {
 
         ctx.exceptionHandler = { [weak self] _, exception in
             guard let self = self else { return }
-            Log.error(label: self.friendlyName, "Uncaught JSContext exception: \(exception?.description ?? "unknown")")
+            Log.debug(label: self.friendlyName, "Uncaught JSContext exception: \(exception?.description ?? "unknown")")
         }
 
         return ctx
