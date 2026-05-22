@@ -67,6 +67,12 @@ public class Airlock: NSObject, Extension {
     private var recentTrackEventOrder: [String] = []
     private let maxCachedEvents = 50
 
+    /// Serial queue serialising all access to `jsContext` and the track event cache.
+    /// AEPCore's EventHub delivers events one-at-a-time per extension, but an explicit
+    /// queue makes the thread-safety contract self-documenting and safe against any
+    /// future changes to SDK threading behaviour.
+    private let queue = DispatchQueue(label: "com.maxisdigital.airlock")
+
     public required init(runtime: ExtensionRuntime) {
         self.runtime = runtime
         super.init()
@@ -106,61 +112,67 @@ public class Airlock: NSObject, Extension {
 
         Log.debug(label: friendlyName, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
 
-        // Cache the original event data so we can pass it to JS later
         let eventID = event.id.uuidString
-        recentTrackEvents[eventID] = event.data
-        recentTrackEventOrder.append(eventID)
+        let eventData = event.data
 
-        // Evict the oldest entry if the cache is full
-        if recentTrackEventOrder.count > maxCachedEvents {
-            let oldestID = recentTrackEventOrder.removeFirst()
-            recentTrackEvents.removeValue(forKey: oldestID)
+        queue.sync {
+            // Cache the original event data so we can pass it to JS later
+            self.recentTrackEvents[eventID] = eventData
+            self.recentTrackEventOrder.append(eventID)
+
+            // Evict the oldest entry if the cache is full
+            if self.recentTrackEventOrder.count > self.maxCachedEvents {
+                let oldestID = self.recentTrackEventOrder.removeFirst()
+                self.recentTrackEvents.removeValue(forKey: oldestID)
+            }
         }
     }
 
     // MARK: - Rules Engine Response Handling
 
     private func handleRulesEngineResponse(_ event: Event) {
-        guard let consequence = event.data?["triggeredconsequence"] as? [String: Any] else {
-            return
-        }
+        queue.sync {
+            guard let consequence = event.data?["triggeredconsequence"] as? [String: Any] else {
+                return
+            }
 
-        guard let type = consequence["type"] as? String else {
-            Log.debug(label: friendlyName, "🚀 Consequence missing 'type' field")
-            return
-        }
-        guard type == "evaluate-rules" else {
-            Log.debug(label: friendlyName, "🚀 Skipping consequence of unrecognised type: \(type)")
-            return
-        }
-        guard let detail = consequence["detail"] as? [String: Any] else {
-            Log.debug(label: friendlyName, "🚀 Consequence 'detail' missing or not castable to [String: Any]")
-            return
-        }
-        guard let script = detail["script"] as? String else {
-            Log.debug(label: friendlyName, "🚀 Consequence detail missing 'script'. Detail keys: \(Array(detail.keys))")
-            return
-        }
-        guard detail["enabled"] as? Bool != false else {
-            Log.debug(label: friendlyName, "🚀 Consequence is disabled — skipping")
-            return
-        }
+            guard let type = consequence["type"] as? String else {
+                Log.debug(label: self.friendlyName, "🚀 Consequence missing 'type' field")
+                return
+            }
+            guard type == "evaluate-rules" else {
+                Log.debug(label: self.friendlyName, "🚀 Skipping consequence of unrecognised type: \(type)")
+                return
+            }
+            guard let detail = consequence["detail"] as? [String: Any] else {
+                Log.debug(label: self.friendlyName, "🚀 Consequence 'detail' missing or not castable to [String: Any]")
+                return
+            }
+            guard let script = detail["script"] as? String else {
+                Log.debug(label: self.friendlyName, "🚀 Consequence detail missing 'script'. Detail keys: \(Array(detail.keys))")
+                return
+            }
+            guard detail["enabled"] as? Bool != false else {
+                Log.debug(label: self.friendlyName, "🚀 Consequence is disabled — skipping")
+                return
+            }
 
-        // Look up the original track event data using the parent event ID.
-        // If no cached data is found the triggering event was not a raw track call
-        // (e.g. it was already an Airlock-enriched re-dispatch) — skip it to avoid double-processing.
-        guard let parentID = event.parentID?.uuidString,
-              let eventData = recentTrackEvents[parentID] else {
-            Log.debug(label: friendlyName, "🚀 No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
-            return
-        }
-        recentTrackEvents.removeValue(forKey: parentID)
-        if let index = recentTrackEventOrder.firstIndex(of: parentID) {
-            recentTrackEventOrder.remove(at: index)
-        }
+            // Look up the original track event data using the parent event ID.
+            // If no cached data is found the triggering event was not a raw track call
+            // (e.g. it was already an Airlock-enriched re-dispatch) — skip it to avoid double-processing.
+            guard let parentID = event.parentID?.uuidString,
+                  let eventData = self.recentTrackEvents[parentID] else {
+                Log.debug(label: self.friendlyName, "🚀 No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
+                return
+            }
+            self.recentTrackEvents.removeValue(forKey: parentID)
+            if let index = self.recentTrackEventOrder.firstIndex(of: parentID) {
+                self.recentTrackEventOrder.remove(at: index)
+            }
 
-        Log.debug(label: friendlyName, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
-        processAirlockAction(script: script, eventData: eventData, event: event)
+            Log.debug(label: self.friendlyName, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
+            self.processAirlockAction(script: script, eventData: eventData, event: event)
+        }
     }
 
     private func processAirlockAction(script: String, eventData: [String: Any], event: Event) {
