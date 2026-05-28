@@ -6,7 +6,7 @@ public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
     public let name = "com.maxisdigital.airlock"
     public let friendlyName = "Airlock"
-    public static let extensionVersion = "0.3.0"
+    public static let extensionVersion = "0.3.3"
     public let metadata: [String: String]? = nil
 
     private lazy var jsContext: JSContext = makeJSContext()
@@ -317,8 +317,9 @@ public class Airlock: NSObject, Extension {
     /// Triggered when any extension's shared state changes.
     /// Re-evaluates data element scripts when the configuration updates.
     private func handleSharedStateChange(_ event: Event) {
-        guard let owner = event.data?["stateowner"] as? String,
-              owner == "com.adobe.module.configuration" else { return }
+        let owner = event.data?["stateowner"] as? String
+        Log.debug(label: friendlyName, "🚀 Shared state change — owner: \(owner ?? "nil")")
+        guard owner == "com.adobe.module.configuration" else { return }
 
         queue.sync {
             self.resolveDataElements(for: event)
@@ -334,29 +335,39 @@ public class Airlock: NSObject, Extension {
             event: event
         )?.value
 
+        let airlockKeys = config?.keys.filter { $0.hasPrefix("airlock.") }.sorted() ?? []
+        Log.debug(label: friendlyName, "🚀 Config airlock keys: \(airlockKeys)")
+
         self.configuredLogLevel = self.parseLogLevel(config?["airlock.logLevel"] as? String)
+        Log.debug(label: friendlyName, "🚀 Log level set to: \(configuredLogLevel)")
+
+        let rawDE = config?["airlock.dataElements"]
+        Log.debug(label: friendlyName, "🚀 airlock.dataElements — type: \(rawDE.map { "\(type(of: $0))" } ?? "nil"), value: \(rawDE.map { "\($0)" } ?? "nil")")
 
         guard let scripts = config?["airlock.dataElements"] as? [String: String],
               !scripts.isEmpty else {
-            log(.debug, "🚀 No data element scripts in configuration")
+            Log.debug(label: friendlyName, "🚀 No data element scripts found (cast to [String: String] failed or empty)")
             return
         }
+
+        Log.debug(label: friendlyName, "🚀 Found \(scripts.count) data element script(s): \(Array(scripts.keys).sorted())")
 
         let ctx = jsContext
         injectSharedState(into: ctx, for: event)
 
         var results: [String: Any] = [:]
         for (name, script) in scripts {
+            Log.debug(label: friendlyName, "🚀 Evaluating data element '\(name)': \(script.prefix(80))")
             if let value = evaluateDataElementScript(script, context: ctx) {
                 results[name] = value
-                log(.debug, "🚀 Data element '\(name)' resolved")
+                Log.debug(label: friendlyName, "🚀 Data element '\(name)' → \(value)")
             } else {
-                log(.warning, "🚀 Data element '\(name)' returned nil or failed — skipped")
+                Log.warning(label: friendlyName, "🚀 Data element '\(name)' returned nil or failed")
             }
         }
 
         createSharedState(data: results, event: event)
-        log(.debug, "🚀 Published data element shared state with keys: \(Array(results.keys).sorted())")
+        Log.debug(label: friendlyName, "🚀 Published Airlock shared state: \(results)")
     }
 
     /// Evaluates a data element script with `sharedState` only (no `event` parameter).
