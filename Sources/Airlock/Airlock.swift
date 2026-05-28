@@ -6,7 +6,7 @@ public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
     public let name = "com.maxisdigital.airlock"
     public let friendlyName = "Airlock"
-    public static let extensionVersion = "0.2.4"
+    public static let extensionVersion = "0.3.3"
     public let metadata: [String: String]? = nil
 
     private lazy var jsContext: JSContext = makeJSContext()
@@ -129,6 +129,12 @@ public class Airlock: NSObject, Extension {
             type: EventType.genericTrack,
             source: EventSource.requestContent,
             listener: handleGenericTrackRequest
+        )
+
+        registerListener(
+            type: EventType.hub,
+            source: EventSource.sharedState,
+            listener: handleSharedStateChange
         )
     }
 
@@ -304,6 +310,111 @@ public class Airlock: NSObject, Extension {
 
         log(.debug, "🚀 Injected sharedState keys: \(Array(context.keys).sorted())")
         ctx.setObject(context, forKeyedSubscript: "sharedState" as NSString)
+    }
+
+    // MARK: - Data Element Resolution
+
+    /// Triggered when any extension's shared state changes.
+    /// Re-evaluates data element scripts when the configuration updates.
+    private func handleSharedStateChange(_ event: Event) {
+        let owner = event.data?["stateowner"] as? String
+        Log.debug(label: friendlyName, "🚀 Shared state change — owner: \(owner ?? "nil")")
+        guard owner == "com.adobe.module.configuration" else { return }
+
+        queue.sync {
+            self.resolveDataElements(for: event)
+        }
+    }
+
+    /// Reads data element scripts from Launch configuration, evaluates each with `sharedState`,
+    /// and publishes the results to Airlock's own shared state.
+    /// Must only be called from within `queue`.
+    private func resolveDataElements(for event: Event) {
+        let config = getSharedState(
+            extensionName: "com.adobe.module.configuration",
+            event: event
+        )?.value
+
+        let airlockKeys = config?.keys.filter { $0.hasPrefix("airlock.") }.sorted() ?? []
+        Log.debug(label: friendlyName, "🚀 Config airlock keys: \(airlockKeys)")
+
+        self.configuredLogLevel = self.parseLogLevel(config?["airlock.logLevel"] as? String)
+        Log.debug(label: friendlyName, "🚀 Log level set to: \(configuredLogLevel)")
+
+        let rawDE = config?["airlock.dataElements"]
+        Log.debug(label: friendlyName, "🚀 airlock.dataElements — type: \(rawDE.map { "\(type(of: $0))" } ?? "nil"), value: \(rawDE.map { "\($0)" } ?? "nil")")
+
+        guard let scripts = config?["airlock.dataElements"] as? [String: String],
+              !scripts.isEmpty else {
+            Log.debug(label: friendlyName, "🚀 No data element scripts found (cast to [String: String] failed or empty)")
+            return
+        }
+
+        Log.debug(label: friendlyName, "🚀 Found \(scripts.count) data element script(s): \(Array(scripts.keys).sorted())")
+
+        let ctx = jsContext
+        injectSharedState(into: ctx, for: event)
+
+        var results: [String: Any] = [:]
+        for (name, script) in scripts {
+            Log.debug(label: friendlyName, "🚀 Evaluating data element '\(name)': \(script.prefix(80))")
+            if let value = evaluateDataElementScript(script, context: ctx) {
+                results[name] = value
+                Log.debug(label: friendlyName, "🚀 Data element '\(name)' → \(value)")
+            } else {
+                Log.warning(label: friendlyName, "🚀 Data element '\(name)' returned nil or failed")
+            }
+        }
+
+        createSharedState(data: results, event: event)
+        Log.debug(label: friendlyName, "🚀 Published Airlock shared state: \(results)")
+    }
+
+    /// Evaluates a data element script with `sharedState` only (no `event` parameter).
+    /// Returns the resolved value or nil on error/timeout.
+    /// Must only be called from within `queue`.
+    private func evaluateDataElementScript(_ script: String, context ctx: JSContext) -> Any? {
+        ctx.exception = nil
+        let wrappedScript = "(function(sharedState) { \(script) })(sharedState);"
+
+        var result: Any?
+        var evaluationError: String?
+        let group = DispatchGroup()
+        group.enter()
+
+        evaluationQueue.async {
+            let jsResult = ctx.evaluateScript(wrappedScript)
+            if let exception = ctx.exception {
+                evaluationError = exception.description
+                ctx.exception = nil
+            } else if let value = jsResult, !value.isNull, !value.isUndefined {
+                if value.isBoolean {
+                    result = value.toBool()
+                } else if value.isNumber {
+                    result = value.toNumber()
+                } else if value.isString {
+                    result = value.toString()
+                } else if let dict = value.toDictionary() {
+                    result = dict
+                } else if let arr = value.toArray() {
+                    result = arr
+                }
+            }
+            group.leave()
+        }
+
+        if group.wait(timeout: .now() + jsEvaluationTimeout) == .timedOut {
+            log(.warning, "🚀 Data element script timed out after \(jsEvaluationTimeout)s — resetting context")
+            jsContext = makeJSContext()
+            return nil
+        }
+
+        if let error = evaluationError {
+            log(.warning, "🚀 Data element script error: \(error)")
+            return nil
+        }
+
+        return result
     }
 
     // MARK: - JavaScript Evaluation
