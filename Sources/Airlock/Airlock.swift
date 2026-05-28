@@ -6,7 +6,7 @@ public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
     public let name = "com.maxisdigital.airlock"
     public let friendlyName = "Airlock"
-    public static let extensionVersion = "0.3.3"
+    public static let extensionVersion = "0.3.4"
     public let metadata: [String: String]? = nil
 
     private lazy var jsContext: JSContext = makeJSContext()
@@ -356,7 +356,8 @@ public class Airlock: NSObject, Extension {
         injectSharedState(into: ctx, for: event)
 
         var results: [String: Any] = [:]
-        for (name, script) in scripts {
+        for name in scripts.keys.sorted() {
+            let script = scripts[name]!
             Log.debug(label: friendlyName, "🚀 Evaluating data element '\(name)': \(script.prefix(80))")
             if let value = evaluateDataElementScript(script, context: ctx) {
                 results[name] = value
@@ -364,6 +365,11 @@ public class Airlock: NSObject, Extension {
             } else {
                 Log.warning(label: friendlyName, "🚀 Data element '\(name)' returned nil or failed")
             }
+        }
+
+        guard !results.isEmpty else {
+            Log.debug(label: friendlyName, "🚀 No data element results to publish")
+            return
         }
 
         createSharedState(data: results, event: event)
