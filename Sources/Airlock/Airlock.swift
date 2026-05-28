@@ -312,24 +312,24 @@ public class Airlock: NSObject, Extension {
         ctx.setObject(context, forKeyedSubscript: "sharedState" as NSString)
     }
 
-    // MARK: - Data Element Resolution
+    // MARK: - Macro Resolution
 
     /// Triggered when any extension's shared state changes.
-    /// Re-evaluates data element scripts when the configuration updates.
+    /// Re-evaluates macro scripts when the configuration updates.
     private func handleSharedStateChange(_ event: Event) {
         let owner = event.data?["stateowner"] as? String
         Log.debug(label: friendlyName, "🚀 Shared state change — owner: \(owner ?? "nil")")
         guard owner == "com.adobe.module.configuration" else { return }
 
         queue.sync {
-            self.resolveDataElements(for: event)
+            self.resolveMacros(for: event)
         }
     }
 
-    /// Reads data element scripts from Launch configuration, evaluates each with `sharedState`,
+    /// Reads macro scripts from Launch configuration, evaluates each with `sharedState`,
     /// and publishes the results to Airlock's own shared state.
     /// Must only be called from within `queue`.
-    private func resolveDataElements(for event: Event) {
+    private func resolveMacros(for event: Event) {
         let config = getSharedState(
             extensionName: "com.adobe.module.configuration",
             event: event
@@ -341,16 +341,16 @@ public class Airlock: NSObject, Extension {
         self.configuredLogLevel = self.parseLogLevel(config?["airlock.logLevel"] as? String)
         Log.debug(label: friendlyName, "🚀 Log level set to: \(configuredLogLevel)")
 
-        let rawDE = config?["airlock.dataElements"]
-        Log.debug(label: friendlyName, "🚀 airlock.dataElements — type: \(rawDE.map { "\(type(of: $0))" } ?? "nil"), value: \(rawDE.map { "\($0)" } ?? "nil")")
+        let rawMacros = config?["airlock.macros"]
+        Log.debug(label: friendlyName, "🚀 airlock.macros — type: \(rawMacros.map { "\(type(of: $0))" } ?? "nil"), value: \(rawMacros.map { "\($0)" } ?? "nil")")
 
-        guard let scripts = config?["airlock.dataElements"] as? [String: String],
+        guard let scripts = config?["airlock.macros"] as? [String: String],
               !scripts.isEmpty else {
-            Log.debug(label: friendlyName, "🚀 No data element scripts found (cast to [String: String] failed or empty)")
+            Log.debug(label: friendlyName, "🚀 No macro scripts found (cast to [String: String] failed or empty)")
             return
         }
 
-        Log.debug(label: friendlyName, "🚀 Found \(scripts.count) data element script(s): \(Array(scripts.keys).sorted())")
+        Log.debug(label: friendlyName, "🚀 Found \(scripts.count) macro(s): \(Array(scripts.keys).sorted())")
 
         let ctx = jsContext
         injectSharedState(into: ctx, for: event)
@@ -358,17 +358,17 @@ public class Airlock: NSObject, Extension {
         var results: [String: Any] = [:]
         for name in scripts.keys.sorted() {
             let script = scripts[name]!
-            Log.debug(label: friendlyName, "🚀 Evaluating data element '\(name)': \(script.prefix(80))")
-            if let value = evaluateDataElementScript(script, context: ctx) {
+            Log.debug(label: friendlyName, "🚀 Evaluating macro '\(name)': \(script.prefix(80))")
+            if let value = evaluateMacroScript(script, context: ctx) {
                 results[name] = value
-                Log.debug(label: friendlyName, "🚀 Data element '\(name)' → \(value)")
+                Log.debug(label: friendlyName, "🚀 Macro '\(name)' → \(value)")
             } else {
-                Log.warning(label: friendlyName, "🚀 Data element '\(name)' returned nil or failed")
+                Log.warning(label: friendlyName, "🚀 Macro '\(name)' returned nil or failed")
             }
         }
 
         guard !results.isEmpty else {
-            Log.debug(label: friendlyName, "🚀 No data element results to publish")
+            Log.debug(label: friendlyName, "🚀 No macro results to publish")
             return
         }
 
@@ -376,10 +376,10 @@ public class Airlock: NSObject, Extension {
         Log.debug(label: friendlyName, "🚀 Published Airlock shared state: \(results)")
     }
 
-    /// Evaluates a data element script with `sharedState` only (no `event` parameter).
+    /// Evaluates a macro script with `sharedState` only (no `event` parameter).
     /// Returns the resolved value or nil on error/timeout.
     /// Must only be called from within `queue`.
-    private func evaluateDataElementScript(_ script: String, context ctx: JSContext) -> Any? {
+    private func evaluateMacroScript(_ script: String, context ctx: JSContext) -> Any? {
         ctx.exception = nil
         let wrappedScript = "(function(sharedState) { \(script) })(sharedState);"
 
@@ -410,13 +410,13 @@ public class Airlock: NSObject, Extension {
         }
 
         if group.wait(timeout: .now() + jsEvaluationTimeout) == .timedOut {
-            log(.warning, "🚀 Data element script timed out after \(jsEvaluationTimeout)s — resetting context")
+            log(.warning, "🚀 Macro script timed out after \(jsEvaluationTimeout)s — resetting context")
             jsContext = makeJSContext()
             return nil
         }
 
         if let error = evaluationError {
-            log(.warning, "🚀 Data element script error: \(error)")
+            log(.warning, "🚀 Macro script error: \(error)")
             return nil
         }
 
