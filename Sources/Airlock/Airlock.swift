@@ -130,6 +130,12 @@ public class Airlock: NSObject, Extension {
             source: EventSource.requestContent,
             listener: handleGenericTrackRequest
         )
+
+        registerListener(
+            type: EventType.hub,
+            source: EventSource.sharedState,
+            listener: handleSharedStateChange
+        )
     }
 
     public func onUnregistered() {}
@@ -304,6 +310,100 @@ public class Airlock: NSObject, Extension {
 
         log(.debug, "🚀 Injected sharedState keys: \(Array(context.keys).sorted())")
         ctx.setObject(context, forKeyedSubscript: "sharedState" as NSString)
+    }
+
+    // MARK: - Data Element Resolution
+
+    /// Triggered when any extension's shared state changes.
+    /// Re-evaluates data element scripts when the configuration updates.
+    private func handleSharedStateChange(_ event: Event) {
+        guard let owner = event.data?["stateowner"] as? String,
+              owner == "com.adobe.module.configuration" else { return }
+
+        queue.sync {
+            self.resolveDataElements(for: event)
+        }
+    }
+
+    /// Reads data element scripts from Launch configuration, evaluates each with `sharedState`,
+    /// and publishes the results to Airlock's own shared state.
+    /// Must only be called from within `queue`.
+    private func resolveDataElements(for event: Event) {
+        let config = getSharedState(
+            extensionName: "com.adobe.module.configuration",
+            event: event
+        )?.value
+
+        self.configuredLogLevel = self.parseLogLevel(config?["airlock.logLevel"] as? String)
+
+        guard let scripts = config?["airlock.dataElements"] as? [String: String],
+              !scripts.isEmpty else {
+            log(.debug, "🚀 No data element scripts in configuration")
+            return
+        }
+
+        let ctx = jsContext
+        injectSharedState(into: ctx, for: event)
+
+        var results: [String: Any] = [:]
+        for (name, script) in scripts {
+            if let value = evaluateDataElementScript(script, context: ctx) {
+                results[name] = value
+                log(.debug, "🚀 Data element '\(name)' resolved")
+            } else {
+                log(.warning, "🚀 Data element '\(name)' returned nil or failed — skipped")
+            }
+        }
+
+        createSharedState(data: results, event: event)
+        log(.debug, "🚀 Published data element shared state with keys: \(Array(results.keys).sorted())")
+    }
+
+    /// Evaluates a data element script with `sharedState` only (no `event` parameter).
+    /// Returns the resolved value or nil on error/timeout.
+    /// Must only be called from within `queue`.
+    private func evaluateDataElementScript(_ script: String, context ctx: JSContext) -> Any? {
+        ctx.exception = nil
+        let wrappedScript = "(function(sharedState) { \(script) })(sharedState);"
+
+        var result: Any?
+        var evaluationError: String?
+        let group = DispatchGroup()
+        group.enter()
+
+        evaluationQueue.async {
+            let jsResult = ctx.evaluateScript(wrappedScript)
+            if let exception = ctx.exception {
+                evaluationError = exception.description
+                ctx.exception = nil
+            } else if let value = jsResult, !value.isNull, !value.isUndefined {
+                if value.isBoolean {
+                    result = value.toBool()
+                } else if value.isNumber {
+                    result = value.toNumber()
+                } else if value.isString {
+                    result = value.toString()
+                } else if let dict = value.toDictionary() {
+                    result = dict
+                } else if let arr = value.toArray() {
+                    result = arr
+                }
+            }
+            group.leave()
+        }
+
+        if group.wait(timeout: .now() + jsEvaluationTimeout) == .timedOut {
+            log(.warning, "🚀 Data element script timed out after \(jsEvaluationTimeout)s — resetting context")
+            jsContext = makeJSContext()
+            return nil
+        }
+
+        if let error = evaluationError {
+            log(.warning, "🚀 Data element script error: \(error)")
+            return nil
+        }
+
+        return result
     }
 
     // MARK: - JavaScript Evaluation
