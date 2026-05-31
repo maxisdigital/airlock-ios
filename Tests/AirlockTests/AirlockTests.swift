@@ -29,7 +29,7 @@ final class DataElementEvaluationTests: XCTestCase {
     // MARK: - Helpers
 
     private func makeSandboxedContext() -> JSContext {
-        let ctx = JSContext()!
+        let ctx = JSContext()! // swiftlint:disable:this force_unwrapping
         ctx.evaluateScript("""
         Object.defineProperty(Object.prototype, 'constructor', {
             value: undefined, writable: false, configurable: false

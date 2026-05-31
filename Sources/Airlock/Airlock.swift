@@ -62,7 +62,7 @@ public class Airlock: NSObject, Extension {
 
     /// Creates a sandboxed JSContext. Called at initialisation and after a timeout reset.
     private func makeJSContext() -> JSContext {
-        let ctx = JSContext()!
+        let ctx = JSContext()! // swiftlint:disable:this force_unwrapping
         ctx.evaluateScript("""
         // ── Block constructor chain escape to Function ──
         // Must run BEFORE freezing Object.prototype (can't modify a frozen object)
@@ -357,7 +357,7 @@ public class Airlock: NSObject, Extension {
 
         var results: [String: Any] = [:]
         for name in scripts.keys.sorted() {
-            let script = scripts[name]!
+            let script = scripts[name]! // swiftlint:disable:this force_unwrapping
             Log.debug(label: friendlyName, "🚀 Evaluating macro '\(name)': \(script.prefix(80))")
             if let value = evaluateMacroScript(script, context: ctx) {
                 results[name] = value
