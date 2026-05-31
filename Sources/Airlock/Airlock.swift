@@ -111,7 +111,7 @@ public class Airlock: NSObject, Extension {
 
         ctx.exceptionHandler = { [weak self] _, exception in
             guard let self = self else { return }
-            Log.debug(label: self.friendlyName, "🚀 Uncaught JSContext exception: \(exception?.description ?? "unknown")")
+            Log.debug(label: self.friendlyName, "Uncaught JSContext exception: \(exception?.description ?? "unknown")")
         }
 
         return ctx
@@ -140,6 +140,10 @@ public class Airlock: NSObject, Extension {
             source: EventSource.sharedState,
             listener: handleSharedStateChange
         )
+
+        // Establish initial (empty) shared state so data element resolution
+        // never gets nil before the first track event fires.
+        createSharedState(data: [:], event: nil)
     }
 
     public func onUnregistered() {}
@@ -171,6 +175,13 @@ public class Airlock: NSObject, Extension {
             if self.recentTrackEventOrder.count > self.maxCachedEvents {
                 let oldestID = self.recentTrackEventOrder.removeFirst()
                 self.recentTrackEvents.removeValue(forKey: oldestID)
+            }
+
+            // Resolve lookup tables early — shared state must be published
+            // before the rules engine consequence fires, so that data elements
+            // (resolved on the enriched event) see fresh values.
+            if let eventData = eventData {
+                self.resolveLookupTables(eventData: eventData, for: event)
             }
         }
     }
@@ -244,9 +255,6 @@ public class Airlock: NSObject, Extension {
     /// Evaluates the JS rule and returns the enriched Event to dispatch, or nil to suppress.
     /// Must only be called from within `queue`.
     private func buildEnrichedEvent(script: String, eventData: [String: Any], event: Event) -> Event? {
-        // Resolve lookup tables before JS evaluation (publish-before-dispatch pattern)
-        resolveLookupTables(eventData: eventData, for: event)
-
         let ctx = jsContext
         injectSharedState(into: ctx, for: event)
 
