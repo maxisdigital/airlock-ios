@@ -159,13 +159,12 @@ public class Airlock: NSObject, Extension {
     // MARK: - Track Event Caching
 
     private func handleGenericTrackRequest(_ event: Event) {
-        guard event.name != "Airlock Processed Track",
-              event.name != "Airlock Lookup Event" else { return }
+        guard event.name != "Airlock Processed Track" else { return }
 
         let eventID = event.id.uuidString
         let eventData = event.data
 
-        let lookupEvent: Event? = queue.sync {
+        queue.sync {
             self.log(.debug, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
 
             // Cache the original event data so we can pass it to JS later
@@ -178,31 +177,12 @@ public class Airlock: NSObject, Extension {
                 self.recentTrackEvents.removeValue(forKey: oldestID)
             }
 
-            // Resolve lookup tables and publish shared state.
-            // Then dispatch a forwarding event so downstream rules can
-            // resolve data elements against the freshly-published state.
-            guard let eventData = eventData,
-                  self.resolveLookupTables(eventData: eventData, for: event) else {
-                return nil
+            // Resolve lookup tables early — shared state must be published
+            // before the rules engine consequence fires, so that data elements
+            // (resolved on the enriched event) see fresh values.
+            if let eventData = eventData {
+                self.resolveLookupTables(eventData: eventData, for: event)
             }
-
-            let originalType = eventData.keys.contains("action") ? "trackAction" : "trackState"
-            var forwardData = eventData
-            var contextdata = forwardData["contextdata"] as? [String: Any] ?? [:]
-            contextdata["airlock"] = Self.extensionVersion
-            contextdata["airlock_type"] = originalType
-            forwardData["contextdata"] = contextdata
-
-            return Event(
-                name: "Airlock Lookup Event",
-                type: EventType.genericTrack,
-                source: EventSource.requestContent,
-                data: forwardData
-            )
-        }
-
-        if let lookupEvent {
-            dispatch(event: lookupEvent)
         }
     }
 
@@ -416,10 +396,8 @@ public class Airlock: NSObject, Extension {
 
     /// Evaluates all configured lookup tables against event data and publishes
     /// the results to Airlock's shared state (merged with macro results).
-    /// Returns `true` if lookup tables were configured and resolved.
     /// Must only be called from within `queue`.
-    @discardableResult
-    private func resolveLookupTables(eventData: [String: Any], for event: Event) -> Bool {
+    private func resolveLookupTables(eventData: [String: Any], for event: Event) {
         let config = getSharedState(
             extensionName: "com.adobe.module.configuration",
             event: event
@@ -427,7 +405,7 @@ public class Airlock: NSObject, Extension {
 
         guard let tables = config?["airlock.lookupTables"] as? [String: [String: Any]],
               !tables.isEmpty else {
-            return false
+            return
         }
 
         log(.debug, "🚀 Resolving \(tables.count) lookup table(s): \(Array(tables.keys).sorted())")
@@ -457,7 +435,6 @@ public class Airlock: NSObject, Extension {
 
         createSharedState(data: results, event: event)
         log(.debug, "🚀 Published shared state with lookup results: \(results)")
-        return true
     }
 
     /// Resolves a dot-notation path against a nested dictionary.
