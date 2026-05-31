@@ -21,6 +21,10 @@ public class Airlock: NSObject, Extension {
     /// Only written inside `queue`; read by `log(_:_:)` which is also called inside `queue`.
     private var configuredLogLevel: LogLevel = .error
 
+    /// Cached macro results — merged with lookup table results at event time.
+    /// Only written inside `queue`.
+    private var macroResults: [String: Any] = [:]
+
     /// Serial queue serialising all access to `jsContext` and the track event cache.
     /// AEPCore's EventHub delivers events one-at-a-time per extension, but an explicit
     /// queue makes the thread-safety contract self-documenting and safe against any
@@ -107,7 +111,7 @@ public class Airlock: NSObject, Extension {
 
         ctx.exceptionHandler = { [weak self] _, exception in
             guard let self = self else { return }
-            Log.debug(label: self.friendlyName, "Uncaught JSContext exception: \(exception?.description ?? "unknown")")
+            Log.debug(label: self.friendlyName, "🚀 Uncaught JSContext exception: \(exception?.description ?? "unknown")")
         }
 
         return ctx
@@ -240,6 +244,9 @@ public class Airlock: NSObject, Extension {
     /// Evaluates the JS rule and returns the enriched Event to dispatch, or nil to suppress.
     /// Must only be called from within `queue`.
     private func buildEnrichedEvent(script: String, eventData: [String: Any], event: Event) -> Event? {
+        // Resolve lookup tables before JS evaluation (publish-before-dispatch pattern)
+        resolveLookupTables(eventData: eventData, for: event)
+
         let ctx = jsContext
         injectSharedState(into: ctx, for: event)
 
@@ -372,8 +379,137 @@ public class Airlock: NSObject, Extension {
             return
         }
 
+        macroResults = results
         createSharedState(data: results, event: event)
         Log.debug(label: friendlyName, "🚀 Published Airlock shared state: \(results)")
+    }
+
+    // MARK: - Lookup Table Resolution
+
+    /// Evaluates all configured lookup tables against event data and publishes
+    /// the results to Airlock's shared state (merged with macro results).
+    /// Must only be called from within `queue`.
+    private func resolveLookupTables(eventData: [String: Any], for event: Event) {
+        let config = getSharedState(
+            extensionName: "com.adobe.module.configuration",
+            event: event
+        )?.value
+
+        guard let tables = config?["airlock.lookupTables"] as? [String: [String: Any]],
+              !tables.isEmpty else {
+            return
+        }
+
+        log(.debug, "🚀 Resolving \(tables.count) lookup table(s): \(Array(tables.keys).sorted())")
+
+        var results = macroResults
+        for name in tables.keys.sorted() {
+            guard let table = tables[name],
+                  let sourcePath = table["sourcePath"] as? String,
+                  let rows = table["rows"] as? [[String: String]] else {
+                log(.warning, "🚀 Lookup table '\(name)' has invalid configuration — skipping")
+                continue
+            }
+
+            let sourceValue = resolveValueAtPath(sourcePath, in: eventData)
+            log(.debug, "🚀 Lookup '\(name)': source path '\(sourcePath)' → '\(sourceValue ?? "nil")'")
+
+            guard let sourceValue else {
+                log(.debug, "🚀 Lookup '\(name)': source value is nil — result is empty string")
+                results[name] = ""
+                continue
+            }
+
+            let matched = matchLookupRows(sourceValue: sourceValue, rows: rows)
+            results[name] = matched
+            log(.debug, "🚀 Lookup '\(name)': '\(sourceValue)' → '\(matched)'")
+        }
+
+        createSharedState(data: results, event: event)
+        log(.debug, "🚀 Published shared state with lookup results: \(results)")
+    }
+
+    /// Resolves a dot-notation path against a nested dictionary.
+    /// e.g. "contextdata.screen_name" navigates eventData["contextdata"]["screen_name"]
+    private func resolveValueAtPath(_ path: String, in data: [String: Any]) -> String? {
+        let components = path.split(separator: ".").map(String.init)
+        var current: Any = data
+
+        for component in components {
+            guard let dict = current as? [String: Any],
+                  let next = dict[component] else {
+                return nil
+            }
+            current = next
+        }
+
+        if let str = current as? String {
+            return str
+        } else if let num = current as? NSNumber {
+            return num.stringValue
+        }
+        return nil
+    }
+
+    /// Matches a source value against lookup table rows.
+    /// Order: exact matches first, then globs in definition order, `*` last.
+    /// Returns the matched value or empty string if no match.
+    private func matchLookupRows(sourceValue: String, rows: [[String: String]]) -> String {
+        var wildcardValue: String?
+        var globRows: [(key: String, value: String)] = []
+
+        // First pass: check exact matches, collect globs and wildcard
+        for row in rows {
+            guard let key = row["key"], let value = row["value"] else { continue }
+
+            if key == "*" {
+                wildcardValue = value
+            } else if key.contains("*") || key.contains("?") {
+                globRows.append((key: key, value: value))
+            } else if key == sourceValue {
+                return value
+            }
+        }
+
+        // Second pass: globs in definition order
+        for glob in globRows {
+            if globMatch(pattern: glob.key, string: sourceValue) {
+                return glob.value
+            }
+        }
+
+        // Fallback: wildcard or empty string
+        return wildcardValue ?? ""
+    }
+
+    /// Simple glob matching supporting `*` (any characters) and `?` (single character).
+    private func globMatch(pattern: String, string: String) -> Bool {
+        let pattern = Array(pattern)
+        let string = Array(string)
+        var pi = 0, si = 0
+        var starPi = -1, starSi = -1
+
+        while si < string.count {
+            if pi < pattern.count && (pattern[pi] == "?" || pattern[pi] == string[si]) {
+                pi += 1
+                si += 1
+            } else if pi < pattern.count && pattern[pi] == "*" {
+                starPi = pi
+                starSi = si
+                pi += 1
+            } else if starPi >= 0 {
+                pi = starPi + 1
+                starSi += 1
+                si = starSi
+            } else {
+                return false
+            }
+        }
+
+        while pi < pattern.count && pattern[pi] == "*" {
+            pi += 1
+        }
+        return pi == pattern.count
     }
 
     /// Evaluates a macro script with `sharedState` only (no `event` parameter).
