@@ -13,7 +13,7 @@ struct EventCache {
     }
 
     /// Inserts an entry, evicting the oldest if at capacity.
-    mutating func store(id: String, data: [String: Any]?) {
+    mutating func store(id: String, data: [String: Any]) {
         entries[id] = data
         order.append(id)
 

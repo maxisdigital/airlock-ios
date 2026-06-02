@@ -442,14 +442,6 @@ final class EventCacheTests: XCTestCase {
         XCTAssertNotNil(cache.consume(id: "d"))
     }
 
-    func testStoreNilData() {
-        var cache = EventCache()
-        cache.store(id: "a", data: nil)
-        // nil is stored as the value — consume returns it
-        let result = cache.consume(id: "a")
-        // The entry existed but data was nil
-        XCTAssertNil(result)
-    }
 }
 
 // MARK: - ScriptEngine Tests
@@ -520,59 +512,86 @@ final class ScriptEngineTests: XCTestCase {
     // MARK: - Macro Evaluation
 
     func testMacroReturnsString() {
-        let result = engine.evaluateMacro(script: "return 'hello';", sharedState: [:])
-        XCTAssertEqual(result as? String, "hello")
+        let outcome = engine.evaluateMacro(script: "return 'hello';", sharedState: [:])
+        guard case .success(let value) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(value as? String, "hello")
     }
 
     func testMacroReturnsNumber() {
-        let result = engine.evaluateMacro(script: "return 42;", sharedState: [:])
-        XCTAssertEqual(result as? NSNumber, 42)
+        let outcome = engine.evaluateMacro(script: "return 42;", sharedState: [:])
+        guard case .success(let value) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(value as? NSNumber, 42)
     }
 
     func testMacroReturnsBool() {
-        let result = engine.evaluateMacro(script: "return true;", sharedState: [:])
-        XCTAssertEqual(result as? Bool, true)
+        let outcome = engine.evaluateMacro(script: "return true;", sharedState: [:])
+        guard case .success(let value) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(value as? Bool, true)
     }
 
-    func testMacroReturnsNilOnError() {
-        let result = engine.evaluateMacro(script: "throw new Error('fail');", sharedState: [:])
-        XCTAssertNil(result)
+    func testMacroReturnsEmptyOnError() {
+        let outcome = engine.evaluateMacro(script: "throw new Error('fail');", sharedState: [:])
+        guard case .empty = outcome else {
+            return XCTFail("Expected empty")
+        }
     }
 
-    func testMacroReturnsNilOnUndefined() {
-        let result = engine.evaluateMacro(script: "var x = 1;", sharedState: [:])
-        XCTAssertNil(result)
+    func testMacroReturnsEmptyOnUndefined() {
+        let outcome = engine.evaluateMacro(script: "var x = 1;", sharedState: [:])
+        guard case .empty = outcome else {
+            return XCTFail("Expected empty")
+        }
     }
 
     func testMacroAccessesSharedState() {
-        let result = engine.evaluateMacro(
+        let outcome = engine.evaluateMacro(
             script: "return sharedState.identity && sharedState.identity.mid;",
             sharedState: ["identity": ["mid": "ECID-123"]]
         )
-        XCTAssertEqual(result as? String, "ECID-123")
+        guard case .success(let value) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(value as? String, "ECID-123")
     }
 
     // MARK: - Sandbox Enforcement
 
     func testSandboxBlocksEval() {
-        let result = engine.evaluateMacro(script: "return typeof eval;", sharedState: [:])
-        XCTAssertEqual(result as? String, "undefined")
+        let outcome = engine.evaluateMacro(script: "return typeof eval;", sharedState: [:])
+        guard case .success(let value) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(value as? String, "undefined")
     }
 
     func testSandboxBlocksFunction() {
-        let result = engine.evaluateMacro(script: "return typeof Function;", sharedState: [:])
-        XCTAssertEqual(result as? String, "undefined")
+        let outcome = engine.evaluateMacro(script: "return typeof Function;", sharedState: [:])
+        guard case .success(let value) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(value as? String, "undefined")
     }
 
     func testSandboxBlocksSetTimeout() {
-        let result = engine.evaluateMacro(script: "return typeof setTimeout;", sharedState: [:])
-        XCTAssertEqual(result as? String, "undefined")
+        let outcome = engine.evaluateMacro(script: "return typeof setTimeout;", sharedState: [:])
+        guard case .success(let value) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(value as? String, "undefined")
     }
 
     func testSandboxPreventsPrototypePollution() {
         _ = engine.evaluateMacro(script: "({}).__proto__.polluted = true;", sharedState: [:])
-        let result = engine.evaluateMacro(script: "return ({}).polluted;", sharedState: [:])
-        XCTAssertNil(result) // undefined → nil
+        let outcome = engine.evaluateMacro(script: "return ({}).polluted;", sharedState: [:])
+        guard case .empty = outcome else {
+            return XCTFail("Expected empty (undefined)")
+        }
     }
 
     // Note: Timeout tests with infinite loops (while(true)) are not feasible here

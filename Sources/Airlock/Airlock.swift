@@ -91,11 +91,10 @@ public class Airlock: NSObject, Extension {
 
         queue.sync {
             self.log(.debug, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
-            self.eventCache.store(id: event.id.uuidString, data: event.data)
 
-            if let eventData = event.data {
-                self.resolveLookupTables(eventData: eventData, for: event)
-            }
+            guard let eventData = event.data else { return }
+            self.eventCache.store(id: event.id.uuidString, data: eventData)
+            self.resolveLookupTables(eventData: eventData, for: event)
         }
     }
 
@@ -166,14 +165,11 @@ public class Airlock: NSObject, Extension {
         contextdata["airlock_type"] = originalType
         enrichedEventData["contextdata"] = contextdata
 
-        guard let outcome = scriptEngine.evaluateRule(
+        let outcome = scriptEngine.evaluateRule(
             script: script,
             eventData: enrichedEventData,
             sharedState: sharedState
-        ) else {
-            log(.debug, "🚀 JavaScript returned null/undefined — event suppressed")
-            return nil
-        }
+        )
 
         var resultData: [String: Any]
         switch outcome {
@@ -190,6 +186,12 @@ public class Airlock: NSObject, Extension {
             data["contextdata"] = cd
             resultData = data
             log(.debug, "🚀 Script error — passing original event through (\(originalType))")
+        case .timedOut:
+            log(.warning, "🚀 JS evaluation timed out — event suppressed, context reset")
+            return nil
+        case nil:
+            log(.debug, "🚀 JavaScript returned null/undefined — event suppressed")
+            return nil
         }
 
         return Event(
@@ -270,10 +272,13 @@ public class Airlock: NSObject, Extension {
         for name in scripts.keys.sorted() {
             let script = scripts[name]! // swiftlint:disable:this force_unwrapping
             Log.debug(label: friendlyName, "🚀 Evaluating macro '\(name)': \(script.prefix(80))")
-            if let value = scriptEngine.evaluateMacro(script: script, sharedState: sharedState) {
+            switch scriptEngine.evaluateMacro(script: script, sharedState: sharedState) {
+            case .success(let value):
                 results[name] = value
                 Log.debug(label: friendlyName, "🚀 Macro '\(name)' → \(value)")
-            } else {
+            case .timedOut:
+                Log.warning(label: friendlyName, "🚀 Macro '\(name)' timed out — context reset")
+            case .empty:
                 Log.warning(label: friendlyName, "🚀 Macro '\(name)' returned nil or failed")
             }
         }

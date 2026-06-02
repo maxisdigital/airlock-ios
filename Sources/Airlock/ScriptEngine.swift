@@ -13,6 +13,8 @@ final class ScriptEngine {
         case success([String: Any])
         /// Script threw an exception; original event data is passed through unchanged.
         case scriptError([String: Any], errorMessage: String)
+        /// Script evaluation timed out; context was reset.
+        case timedOut
     }
 
     private var jsContext: JSContext
@@ -63,7 +65,7 @@ final class ScriptEngine {
 
         if group.wait(timeout: .now() + timeout) == .timedOut {
             resetContext()
-            return nil
+            return .timedOut
         }
 
         if let error = evaluationError {
@@ -75,9 +77,18 @@ final class ScriptEngine {
 
     // MARK: - Macro Evaluation
 
+    /// The result of evaluating a macro script.
+    enum MacroOutcome {
+        /// Script ran and returned a value.
+        case success(Any)
+        /// Script returned null/undefined or threw an error.
+        case empty
+        /// Script evaluation timed out; context was reset.
+        case timedOut
+    }
+
     /// Evaluates a macro script with `sharedState` only (no `event` parameter).
-    /// Returns the resolved Swift value, or `nil` on error/timeout.
-    func evaluateMacro(script: String, sharedState: [String: Any]) -> Any? {
+    func evaluateMacro(script: String, sharedState: [String: Any]) -> MacroOutcome {
         let ctx = jsContext
         ctx.setObject(sharedState, forKeyedSubscript: "sharedState" as NSString)
         ctx.exception = nil
@@ -102,14 +113,14 @@ final class ScriptEngine {
 
         if group.wait(timeout: .now() + timeout) == .timedOut {
             resetContext()
-            return nil
+            return .timedOut
         }
 
         if evaluationError != nil {
-            return nil
+            return .empty
         }
 
-        return result
+        return result.map { .success($0) } ?? .empty
     }
 
     // MARK: - Internals
