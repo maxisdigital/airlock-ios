@@ -111,7 +111,7 @@ public class Airlock: NSObject, Extension {
 
         ctx.exceptionHandler = { [weak self] _, exception in
             guard let self = self else { return }
-            Log.debug(label: self.friendlyName, "🚀 Uncaught JSContext exception: \(exception?.description ?? "unknown")")
+            Log.debug(label: self.friendlyName, "Uncaught JSContext exception: \(exception?.description ?? "unknown")")
         }
 
         return ctx
@@ -419,7 +419,7 @@ public class Airlock: NSObject, Extension {
                 continue
             }
 
-            let sourceValue = resolveValueAtPath(sourcePath, in: eventData)
+            let sourceValue = LookupEngine.resolveValueAtPath(sourcePath, in: eventData)
             log(.debug, "🚀 Lookup '\(name)': source path '\(sourcePath)' → '\(sourceValue ?? "nil")'")
 
             guard let sourceValue else {
@@ -428,96 +428,13 @@ public class Airlock: NSObject, Extension {
                 continue
             }
 
-            let matched = matchLookupRows(sourceValue: sourceValue, rows: rows)
+            let matched = LookupEngine.matchLookupRows(sourceValue: sourceValue, rows: rows)
             results[name] = matched
             log(.debug, "🚀 Lookup '\(name)': '\(sourceValue)' → '\(matched)'")
         }
 
         createSharedState(data: results, event: event)
         log(.debug, "🚀 Published shared state with lookup results: \(results)")
-    }
-
-    /// Resolves a dot-notation path against a nested dictionary.
-    /// e.g. "contextdata.screen_name" navigates eventData["contextdata"]["screen_name"]
-    private func resolveValueAtPath(_ path: String, in data: [String: Any]) -> String? {
-        let components = path.split(separator: ".").map(String.init)
-        var current: Any = data
-
-        for component in components {
-            guard let dict = current as? [String: Any],
-                  let next = dict[component] else {
-                return nil
-            }
-            current = next
-        }
-
-        if let str = current as? String {
-            return str
-        } else if let num = current as? NSNumber {
-            return num.stringValue
-        }
-        return nil
-    }
-
-    /// Matches a source value against lookup table rows.
-    /// Order: exact matches first, then globs in definition order, `*` last.
-    /// Returns the matched value or empty string if no match.
-    private func matchLookupRows(sourceValue: String, rows: [[String: String]]) -> String {
-        var wildcardValue: String?
-        var globRows: [(key: String, value: String)] = []
-
-        // First pass: check exact matches, collect globs and wildcard
-        for row in rows {
-            guard let key = row["key"], let value = row["value"] else { continue }
-
-            if key == "*" {
-                wildcardValue = value
-            } else if key.contains("*") || key.contains("?") {
-                globRows.append((key: key, value: value))
-            } else if key == sourceValue {
-                return value
-            }
-        }
-
-        // Second pass: globs in definition order
-        for glob in globRows {
-            if globMatch(pattern: glob.key, string: sourceValue) {
-                return glob.value
-            }
-        }
-
-        // Fallback: wildcard or empty string
-        return wildcardValue ?? ""
-    }
-
-    /// Simple glob matching supporting `*` (any characters) and `?` (single character).
-    private func globMatch(pattern: String, string: String) -> Bool {
-        let pattern = Array(pattern)
-        let string = Array(string)
-        var pi = 0, si = 0
-        var starPi = -1, starSi = -1
-
-        while si < string.count {
-            if pi < pattern.count && (pattern[pi] == "?" || pattern[pi] == string[si]) {
-                pi += 1
-                si += 1
-            } else if pi < pattern.count && pattern[pi] == "*" {
-                starPi = pi
-                starSi = si
-                pi += 1
-            } else if starPi >= 0 {
-                pi = starPi + 1
-                starSi += 1
-                si = starSi
-            } else {
-                return false
-            }
-        }
-
-        while pi < pattern.count && pattern[pi] == "*" {
-            pi += 1
-        }
-        return pi == pattern.count
     }
 
     /// Evaluates a macro script with `sharedState` only (no `event` parameter).

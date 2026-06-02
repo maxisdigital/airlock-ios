@@ -221,3 +221,185 @@ final class DataElementEvaluationTests: XCTestCase {
         XCTAssertEqual(result?.toString(), "undefined")
     }
 }
+
+// MARK: - LookupEngine Tests
+
+final class LookupEngineGlobMatchTests: XCTestCase {
+
+    func testExactMatch() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "home", string: "home"))
+    }
+
+    func testNoMatch() {
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "home", string: "away"))
+    }
+
+    func testStarMatchesEverything() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "*", string: "anything"))
+    }
+
+    func testStarMatchesEmpty() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "*", string: ""))
+    }
+
+    func testStarSuffix() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "checkout_*", string: "checkout_step1"))
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "checkout_*", string: "checkout_"))
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "checkout_*", string: "home"))
+    }
+
+    func testStarPrefix() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "*_screen", string: "home_screen"))
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "*_screen", string: "home_page"))
+    }
+
+    func testStarMiddle() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "a*b", string: "axyzb"))
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "a*b", string: "ab"))
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "a*b", string: "axyzc"))
+    }
+
+    func testConsecutiveStars() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "a**b", string: "axyzb"))
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "**", string: "anything"))
+    }
+
+    func testTrailingStarOnlyPattern() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "*", string: ""))
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "***", string: ""))
+    }
+
+    func testQuestionMarkMatchesSingleChar() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "h?me", string: "home"))
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "h?me", string: "hame"))
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "h?me", string: "hme"))
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "h?me", string: "hoome"))
+    }
+
+    func testQuestionMarkAndStar() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "?*", string: "a"))
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "?*", string: "abc"))
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "?*", string: ""))
+    }
+
+    func testEmptyPatternEmptyString() {
+        XCTAssertTrue(LookupEngine.globMatch(pattern: "", string: ""))
+    }
+
+    func testEmptyPatternNonEmptyString() {
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "", string: "a"))
+    }
+
+    func testPatternLongerThanString() {
+        XCTAssertFalse(LookupEngine.globMatch(pattern: "abcde", string: "abc"))
+    }
+}
+
+final class LookupEngineMatchRowsTests: XCTestCase {
+
+    func testExactMatch() {
+        let rows: [[String: String]] = [["key": "home", "value": "Home Page"]]
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "home", rows: rows), "Home Page")
+    }
+
+    func testNoMatchReturnsEmptyString() {
+        let rows: [[String: String]] = [["key": "home", "value": "Home Page"]]
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "other", rows: rows), "")
+    }
+
+    func testEmptyRowsReturnsEmptyString() {
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "home", rows: []), "")
+    }
+
+    func testWildcardFallback() {
+        let rows: [[String: String]] = [
+            ["key": "home", "value": "Home Page"],
+            ["key": "*", "value": "Other"]
+        ]
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "unknown", rows: rows), "Other")
+    }
+
+    func testExactTakesPriorityOverWildcard() {
+        let rows: [[String: String]] = [
+            ["key": "*", "value": "Catch-all"],
+            ["key": "home", "value": "Home Page"]
+        ]
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "home", rows: rows), "Home Page")
+    }
+
+    func testGlobMatch() {
+        let rows: [[String: String]] = [["key": "checkout_*", "value": "Checkout"]]
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "checkout_step1", rows: rows), "Checkout")
+    }
+
+    func testExactTakesPriorityOverGlob() {
+        let rows: [[String: String]] = [
+            ["key": "checkout_*", "value": "Checkout (glob)"],
+            ["key": "checkout_step1", "value": "Checkout Step 1 (exact)"]
+        ]
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "checkout_step1", rows: rows), "Checkout Step 1 (exact)")
+    }
+
+    func testGlobDefinitionOrderMatters() {
+        let rows: [[String: String]] = [
+            ["key": "a*", "value": "first"],
+            ["key": "ab*", "value": "second"]
+        ]
+        // "a*" matches first so "second" is never reached
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "abc", rows: rows), "first")
+    }
+
+    func testGlobTakesPriorityOverWildcard() {
+        let rows: [[String: String]] = [
+            ["key": "*", "value": "wildcard"],
+            ["key": "checkout_*", "value": "checkout glob"]
+        ]
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "checkout_done", rows: rows), "checkout glob")
+    }
+
+    func testMissingKeyOrValueSkipped() {
+        let rows: [[String: String]] = [
+            ["key": "home"],         // missing value
+            ["value": "Orphan"],     // missing key
+            ["key": "home", "value": "Home Page"]
+        ]
+        XCTAssertEqual(LookupEngine.matchLookupRows(sourceValue: "home", rows: rows), "Home Page")
+    }
+}
+
+final class LookupEngineResolvePathTests: XCTestCase {
+
+    func testSimpleKey() {
+        let data: [String: Any] = ["state": "home_screen"]
+        XCTAssertEqual(LookupEngine.resolveValueAtPath("state", in: data), "home_screen")
+    }
+
+    func testNestedPath() {
+        let data: [String: Any] = ["contextdata": ["screen_name": "Home"]]
+        XCTAssertEqual(LookupEngine.resolveValueAtPath("contextdata.screen_name", in: data), "Home")
+    }
+
+    func testMissingTopLevelKeyReturnsNil() {
+        XCTAssertNil(LookupEngine.resolveValueAtPath("missing", in: [:]))
+    }
+
+    func testMissingNestedKeyReturnsNil() {
+        let data: [String: Any] = ["contextdata": ["other": "value"]]
+        XCTAssertNil(LookupEngine.resolveValueAtPath("contextdata.screen_name", in: data))
+    }
+
+    func testIntermediateNotDictReturnsNil() {
+        let data: [String: Any] = ["contextdata": "not a dict"]
+        XCTAssertNil(LookupEngine.resolveValueAtPath("contextdata.screen_name", in: data))
+    }
+
+    func testNumberValueConvertsToString() {
+        let data: [String: Any] = ["launches": 5 as NSNumber]
+        XCTAssertEqual(LookupEngine.resolveValueAtPath("launches", in: data), "5")
+    }
+
+    func testDeepNestedPath() {
+        let data: [String: Any] = ["a": ["b": ["c": "deep"]]]
+        XCTAssertEqual(LookupEngine.resolveValueAtPath("a.b.c", in: data), "deep")
+    }
+}
