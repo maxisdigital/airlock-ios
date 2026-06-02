@@ -403,3 +403,181 @@ final class LookupEngineResolvePathTests: XCTestCase {
         XCTAssertEqual(LookupEngine.resolveValueAtPath("a.b.c", in: data), "deep")
     }
 }
+
+// MARK: - EventCache Tests
+
+final class EventCacheTests: XCTestCase {
+
+    func testStoreAndConsume() {
+        var cache = EventCache()
+        cache.store(id: "a", data: ["action": "tap"])
+        let result = cache.consume(id: "a")
+        XCTAssertEqual(result?["action"] as? String, "tap")
+    }
+
+    func testConsumeRemovesEntry() {
+        var cache = EventCache()
+        cache.store(id: "a", data: ["action": "tap"])
+        _ = cache.consume(id: "a")
+        XCTAssertNil(cache.consume(id: "a"))
+    }
+
+    func testConsumeReturnsNilForUnknownID() {
+        var cache = EventCache()
+        XCTAssertNil(cache.consume(id: "unknown"))
+    }
+
+    func testEvictionAtCapacity() {
+        var cache = EventCache(capacity: 3)
+        cache.store(id: "a", data: ["v": "1"])
+        cache.store(id: "b", data: ["v": "2"])
+        cache.store(id: "c", data: ["v": "3"])
+        cache.store(id: "d", data: ["v": "4"])
+
+        // "a" should have been evicted
+        XCTAssertNil(cache.consume(id: "a"))
+        // "b", "c", "d" should still be present
+        XCTAssertNotNil(cache.consume(id: "b"))
+        XCTAssertNotNil(cache.consume(id: "c"))
+        XCTAssertNotNil(cache.consume(id: "d"))
+    }
+
+    func testStoreNilData() {
+        var cache = EventCache()
+        cache.store(id: "a", data: nil)
+        // nil is stored as the value — consume returns it
+        let result = cache.consume(id: "a")
+        // The entry existed but data was nil
+        XCTAssertNil(result)
+    }
+}
+
+// MARK: - ScriptEngine Tests
+
+final class ScriptEngineTests: XCTestCase {
+
+    private var engine: ScriptEngine!
+
+    override func setUp() {
+        super.setUp()
+        engine = ScriptEngine()
+    }
+
+    override func tearDown() {
+        engine = nil
+        super.tearDown()
+    }
+
+    // MARK: - Rule Evaluation
+
+    func testRuleReturnsSuccess() {
+        let outcome = engine.evaluateRule(
+            script: "return { action: event.action, enriched: true };",
+            eventData: ["action": "tap"],
+            sharedState: [:]
+        )
+        guard case .success(let data) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(data["action"] as? String, "tap")
+        XCTAssertEqual(data["enriched"] as? Bool, true)
+    }
+
+    func testRuleReturnsNilOnUndefined() {
+        let outcome = engine.evaluateRule(
+            script: "var x = 1;",
+            eventData: ["action": "tap"],
+            sharedState: [:]
+        )
+        XCTAssertNil(outcome)
+    }
+
+    func testRuleScriptError() {
+        let outcome = engine.evaluateRule(
+            script: "throw new Error('boom');",
+            eventData: ["action": "tap"],
+            sharedState: [:]
+        )
+        guard case .scriptError(let data, let msg) = outcome else {
+            return XCTFail("Expected scriptError")
+        }
+        XCTAssertEqual(data["action"] as? String, "tap")
+        XCTAssertTrue(msg.contains("boom"))
+    }
+
+    func testRuleAccessesSharedState() {
+        let outcome = engine.evaluateRule(
+            script: "return { segment: sharedState.lifecycle.launches > 3 ? 'returning' : 'new' };",
+            eventData: [:],
+            sharedState: ["lifecycle": ["launches": 5]]
+        )
+        guard case .success(let data) = outcome else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(data["segment"] as? String, "returning")
+    }
+
+    // MARK: - Macro Evaluation
+
+    func testMacroReturnsString() {
+        let result = engine.evaluateMacro(script: "return 'hello';", sharedState: [:])
+        XCTAssertEqual(result as? String, "hello")
+    }
+
+    func testMacroReturnsNumber() {
+        let result = engine.evaluateMacro(script: "return 42;", sharedState: [:])
+        XCTAssertEqual(result as? NSNumber, 42)
+    }
+
+    func testMacroReturnsBool() {
+        let result = engine.evaluateMacro(script: "return true;", sharedState: [:])
+        XCTAssertEqual(result as? Bool, true)
+    }
+
+    func testMacroReturnsNilOnError() {
+        let result = engine.evaluateMacro(script: "throw new Error('fail');", sharedState: [:])
+        XCTAssertNil(result)
+    }
+
+    func testMacroReturnsNilOnUndefined() {
+        let result = engine.evaluateMacro(script: "var x = 1;", sharedState: [:])
+        XCTAssertNil(result)
+    }
+
+    func testMacroAccessesSharedState() {
+        let result = engine.evaluateMacro(
+            script: "return sharedState.identity && sharedState.identity.mid;",
+            sharedState: ["identity": ["mid": "ECID-123"]]
+        )
+        XCTAssertEqual(result as? String, "ECID-123")
+    }
+
+    // MARK: - Sandbox Enforcement
+
+    func testSandboxBlocksEval() {
+        let result = engine.evaluateMacro(script: "return typeof eval;", sharedState: [:])
+        XCTAssertEqual(result as? String, "undefined")
+    }
+
+    func testSandboxBlocksFunction() {
+        let result = engine.evaluateMacro(script: "return typeof Function;", sharedState: [:])
+        XCTAssertEqual(result as? String, "undefined")
+    }
+
+    func testSandboxBlocksSetTimeout() {
+        let result = engine.evaluateMacro(script: "return typeof setTimeout;", sharedState: [:])
+        XCTAssertEqual(result as? String, "undefined")
+    }
+
+    func testSandboxPreventsPrototypePollution() {
+        _ = engine.evaluateMacro(script: "({}).__proto__.polluted = true;", sharedState: [:])
+        let result = engine.evaluateMacro(script: "return ({}).polluted;", sharedState: [:])
+        XCTAssertNil(result) // undefined → nil
+    }
+
+    // Note: Timeout tests with infinite loops (while(true)) are not feasible here
+    // because JavaScriptCore has no cancellation mechanism — the JSC thread stays
+    // blocked even after the DispatchGroup timeout fires. The timeout protection
+    // works in production (returns nil to the caller, resets the context) but would
+    // hang the test runner.
+}

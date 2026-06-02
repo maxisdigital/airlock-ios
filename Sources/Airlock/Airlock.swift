@@ -1,6 +1,6 @@
 import AEPCore
 import AEPServices
-import JavaScriptCore
+import Foundation
 
 public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
@@ -9,13 +9,8 @@ public class Airlock: NSObject, Extension {
     public static let extensionVersion = "0.3.4"
     public let metadata: [String: String]? = nil
 
-    private lazy var jsContext: JSContext = makeJSContext()
-
-    /// Cache of recent track event data, keyed by event UUID string.
-    /// Used to look up the original payload when a rules consequence fires.
-    private var recentTrackEvents: [String: [String: Any]] = [:]
-    private var recentTrackEventOrder: [String] = []
-    private let maxCachedEvents = 50
+    private let scriptEngine = ScriptEngine()
+    private var eventCache = EventCache()
 
     /// Extension-specific log level read from Launch configuration shared state.
     /// Only written inside `queue`; read by `log(_:_:)` which is also called inside `queue`.
@@ -25,26 +20,14 @@ public class Airlock: NSObject, Extension {
     /// Only written inside `queue`.
     private var macroResults: [String: Any] = [:]
 
-    /// Serial queue serialising all access to `jsContext` and the track event cache.
+    /// Serial queue serialising all access to `scriptEngine` and the event cache.
     /// AEPCore's EventHub delivers events one-at-a-time per extension, but an explicit
     /// queue makes the thread-safety contract self-documenting and safe against any
     /// future changes to SDK threading behaviour.
     private let queue = DispatchQueue(label: "com.maxisdigital.airlock")
 
-    /// Maximum time (in seconds) allowed for a single JS script evaluation.
-    private let jsEvaluationTimeout: TimeInterval = 2.0
-
-    /// Concurrent queue for JS script execution. Concurrent so that a timed-out
-    /// (stuck) evaluation does not block a fresh evaluation after context reset.
-    private let evaluationQueue = DispatchQueue(
-        label: "com.maxisdigital.airlock.evaluation",
-        attributes: .concurrent
-    )
-
     // MARK: - Logging
 
-    /// Filters log output by the extension-specific `configuredLogLevel`.
-    /// Uses `@autoclosure` so string interpolation is skipped when the message is filtered out.
     private func log(_ level: LogLevel, _ message: @autoclosure () -> String) {
         guard level.rawValue <= configuredLogLevel.rawValue else { return }
         switch level {
@@ -62,60 +45,7 @@ public class Airlock: NSObject, Extension {
         }
     }
 
-    // MARK: - JSContext Lifecycle
-
-    /// Creates a sandboxed JSContext. Called at initialisation and after a timeout reset.
-    private func makeJSContext() -> JSContext {
-        let ctx = JSContext()! // swiftlint:disable:this force_unwrapping
-        ctx.evaluateScript("""
-        // ── Block constructor chain escape to Function ──
-        // Must run BEFORE freezing Object.prototype (can't modify a frozen object)
-        Object.defineProperty(Object.prototype, 'constructor', {
-            value: undefined, writable: false, configurable: false
-        });
-
-        // ── Freeze all built-in prototypes (prevents prototype pollution) ──
-        // Must run BEFORE disabling Function/eval so Function.prototype is still reachable
-        Object.freeze(Object.prototype);
-        Object.freeze(Array.prototype);
-        Object.freeze(String.prototype);
-        Object.freeze(Number.prototype);
-        Object.freeze(Boolean.prototype);
-        Object.freeze(Date.prototype);
-        Object.freeze(RegExp.prototype);
-        Object.freeze(Error.prototype);
-        Object.freeze(Function.prototype);
-
-        // ── Remove dangerous reflection/introspection APIs ──
-        delete Object.getPrototypeOf;
-        delete Object.setPrototypeOf;
-        delete Object.defineProperty;
-        delete Object.defineProperties;
-        delete Object.getOwnPropertyDescriptor;
-        delete Object.getOwnPropertyDescriptors;
-        delete Object.freeze;
-        delete Object.seal;
-        delete Object.preventExtensions;
-
-        // ── Disable dynamic code execution ──
-        // Must run AFTER freezing prototypes (Function.prototype needs to be reachable above)
-        var eval = undefined;
-        var Function = undefined;
-        var setTimeout = undefined;
-        var setInterval = undefined;
-        var setImmediate = undefined;
-        """)
-
-        // Clear any stale exception from sandbox setup
-        ctx.exception = nil
-
-        ctx.exceptionHandler = { [weak self] _, exception in
-            guard let self = self else { return }
-            Log.debug(label: self.friendlyName, "🚀 Uncaught JSContext exception: \(exception?.description ?? "unknown")")
-        }
-
-        return ctx
-    }
+    // MARK: - Extension Lifecycle
 
     public required init(runtime: ExtensionRuntime) {
         self.runtime = runtime
@@ -141,8 +71,6 @@ public class Airlock: NSObject, Extension {
             listener: handleSharedStateChange
         )
 
-        // Establish initial (empty) shared state so data element resolution
-        // never gets nil before the first track event fires.
         createSharedState(data: [:], event: nil)
     }
 
@@ -161,26 +89,11 @@ public class Airlock: NSObject, Extension {
     private func handleGenericTrackRequest(_ event: Event) {
         guard event.name != "Airlock Processed Track" else { return }
 
-        let eventID = event.id.uuidString
-        let eventData = event.data
-
         queue.sync {
             self.log(.debug, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
+            self.eventCache.store(id: event.id.uuidString, data: event.data)
 
-            // Cache the original event data so we can pass it to JS later
-            self.recentTrackEvents[eventID] = eventData
-            self.recentTrackEventOrder.append(eventID)
-
-            // Evict the oldest entry if the cache is full
-            if self.recentTrackEventOrder.count > self.maxCachedEvents {
-                let oldestID = self.recentTrackEventOrder.removeFirst()
-                self.recentTrackEvents.removeValue(forKey: oldestID)
-            }
-
-            // Resolve lookup tables early — shared state must be published
-            // before the rules engine consequence fires, so that data elements
-            // (resolved on the enriched event) see fresh values.
-            if let eventData = eventData {
+            if let eventData = event.data {
                 self.resolveLookupTables(eventData: eventData, for: event)
             }
         }
@@ -189,11 +102,7 @@ public class Airlock: NSObject, Extension {
     // MARK: - Rules Engine Response Handling
 
     private func handleRulesEngineResponse(_ event: Event) {
-        // Build the enriched event inside the lock (protects jsContext and event cache),
-        // then dispatch outside it — avoiding a potential deadlock if the SDK ever
-        // re-enters our listeners synchronously from within dispatch().
         let enrichedEvent: Event? = queue.sync {
-            // Read Airlock configuration from Launch shared state
             let config = self.getSharedState(
                 extensionName: "com.adobe.module.configuration",
                 event: event
@@ -230,17 +139,10 @@ public class Airlock: NSObject, Extension {
                 return nil
             }
 
-            // Look up the original track event data using the parent event ID.
-            // If no cached data is found the triggering event was not a raw track call
-            // (e.g. it was already an Airlock-enriched re-dispatch) — skip it to avoid double-processing.
             guard let parentID = event.parentID?.uuidString,
-                  let eventData = self.recentTrackEvents[parentID] else {
+                  let eventData = self.eventCache.consume(id: parentID) else {
                 self.log(.debug, "🚀 No cached event data for parent ID — skipping (likely a re-dispatched enriched event)")
                 return nil
-            }
-            self.recentTrackEvents.removeValue(forKey: parentID)
-            if let index = self.recentTrackEventOrder.firstIndex(of: parentID) {
-                self.recentTrackEventOrder.remove(at: index)
             }
 
             self.log(.debug, "🚀 Processing Airlock consequence (eventData keys: \(Array(eventData.keys)))")
@@ -255,20 +157,20 @@ public class Airlock: NSObject, Extension {
     /// Evaluates the JS rule and returns the enriched Event to dispatch, or nil to suppress.
     /// Must only be called from within `queue`.
     private func buildEnrichedEvent(script: String, eventData: [String: Any], event: Event) -> Event? {
-        let ctx = jsContext
-        injectSharedState(into: ctx, for: event)
-
-        // Determine original event type from cached data
+        let sharedState = collectSharedState(for: event)
         let originalType = eventData.keys.contains("action") ? "trackAction" : "trackState"
 
-        // Inject Airlock metadata into event data before JS evaluation
         var enrichedEventData = eventData
         var contextdata = enrichedEventData["contextdata"] as? [String: Any] ?? [:]
         contextdata["airlock"] = Self.extensionVersion
         contextdata["airlock_type"] = originalType
         enrichedEventData["contextdata"] = contextdata
 
-        guard let outcome = evaluate(script: script, eventData: enrichedEventData, context: ctx) else {
+        guard let outcome = scriptEngine.evaluateRule(
+            script: script,
+            eventData: enrichedEventData,
+            sharedState: sharedState
+        ) else {
             log(.debug, "🚀 JavaScript returned null/undefined — event suppressed")
             return nil
         }
@@ -298,11 +200,11 @@ public class Airlock: NSObject, Extension {
         )
     }
 
-    // MARK: - Shared State Injection
+    // MARK: - Shared State
 
-    /// Reads shared state from all registered extensions and injects it into the JS context
-    /// as a `sharedState` object keyed by lowercased friendly name.
-    private func injectSharedState(into ctx: JSContext, for event: Event) {
+    /// Collects shared state from all registered extensions into a dictionary
+    /// keyed by lowercased friendly name (for JS injection).
+    private func collectSharedState(for event: Event) -> [String: Any] {
         var context: [String: Any] = [:]
 
         guard let hubValue = getSharedState(
@@ -310,8 +212,7 @@ public class Airlock: NSObject, Extension {
             event: event
         )?.value,
               let hubState = hubValue["extensions"] as? [String: [String: Any]] else {
-            ctx.setObject(context, forKeyedSubscript: "sharedState" as NSString)
-            return
+            return context
         }
 
         for (extensionName, metadata) in hubState {
@@ -323,14 +224,12 @@ public class Airlock: NSObject, Extension {
             }
         }
 
-        log(.debug, "🚀 Injected sharedState keys: \(Array(context.keys).sorted())")
-        ctx.setObject(context, forKeyedSubscript: "sharedState" as NSString)
+        log(.debug, "🚀 Collected sharedState keys: \(Array(context.keys).sorted())")
+        return context
     }
 
     // MARK: - Macro Resolution
 
-    /// Triggered when any extension's shared state changes.
-    /// Re-evaluates macro scripts when the configuration updates.
     private func handleSharedStateChange(_ event: Event) {
         let owner = event.data?["stateowner"] as? String
         Log.debug(label: friendlyName, "🚀 Shared state change — owner: \(owner ?? "nil")")
@@ -341,8 +240,6 @@ public class Airlock: NSObject, Extension {
         }
     }
 
-    /// Reads macro scripts from Launch configuration, evaluates each with `sharedState`,
-    /// and publishes the results to Airlock's own shared state.
     /// Must only be called from within `queue`.
     private func resolveMacros(for event: Event) {
         let config = getSharedState(
@@ -367,14 +264,13 @@ public class Airlock: NSObject, Extension {
 
         Log.debug(label: friendlyName, "🚀 Found \(scripts.count) macro(s): \(Array(scripts.keys).sorted())")
 
-        let ctx = jsContext
-        injectSharedState(into: ctx, for: event)
+        let sharedState = collectSharedState(for: event)
 
         var results: [String: Any] = [:]
         for name in scripts.keys.sorted() {
             let script = scripts[name]! // swiftlint:disable:this force_unwrapping
             Log.debug(label: friendlyName, "🚀 Evaluating macro '\(name)': \(script.prefix(80))")
-            if let value = evaluateMacroScript(script, context: ctx) {
+            if let value = scriptEngine.evaluateMacro(script: script, sharedState: sharedState) {
                 results[name] = value
                 Log.debug(label: friendlyName, "🚀 Macro '\(name)' → \(value)")
             } else {
@@ -394,8 +290,6 @@ public class Airlock: NSObject, Extension {
 
     // MARK: - Lookup Table Resolution
 
-    /// Evaluates all configured lookup tables against event data and publishes
-    /// the results to Airlock's shared state (merged with macro results).
     /// Must only be called from within `queue`.
     private func resolveLookupTables(eventData: [String: Any], for event: Event) {
         let config = getSharedState(
@@ -435,97 +329,5 @@ public class Airlock: NSObject, Extension {
 
         createSharedState(data: results, event: event)
         log(.debug, "🚀 Published shared state with lookup results: \(results)")
-    }
-
-    /// Evaluates a macro script with `sharedState` only (no `event` parameter).
-    /// Returns the resolved value or nil on error/timeout.
-    /// Must only be called from within `queue`.
-    private func evaluateMacroScript(_ script: String, context ctx: JSContext) -> Any? {
-        ctx.exception = nil
-        let wrappedScript = "(function(sharedState) { \(script) })(sharedState);"
-
-        var result: Any?
-        var evaluationError: String?
-        let group = DispatchGroup()
-        group.enter()
-
-        evaluationQueue.async {
-            let jsResult = ctx.evaluateScript(wrappedScript)
-            if let exception = ctx.exception {
-                evaluationError = exception.description
-                ctx.exception = nil
-            } else if let value = jsResult, !value.isNull, !value.isUndefined {
-                if value.isBoolean {
-                    result = value.toBool()
-                } else if value.isNumber {
-                    result = value.toNumber()
-                } else if value.isString {
-                    result = value.toString()
-                } else if let dict = value.toDictionary() {
-                    result = dict
-                } else if let arr = value.toArray() {
-                    result = arr
-                }
-            }
-            group.leave()
-        }
-
-        if group.wait(timeout: .now() + jsEvaluationTimeout) == .timedOut {
-            log(.warning, "🚀 Macro script timed out after \(jsEvaluationTimeout)s — resetting context")
-            jsContext = makeJSContext()
-            return nil
-        }
-
-        if let error = evaluationError {
-            log(.warning, "🚀 Macro script error: \(error)")
-            return nil
-        }
-
-        return result
-    }
-
-    // MARK: - JavaScript Evaluation
-
-    private enum JSEvaluationOutcome {
-        /// Script ran and returned a result dictionary.
-        case success([String: Any])
-        /// Script threw an exception; original event data is passed through unchanged.
-        case scriptError([String: Any], errorMessage: String)
-    }
-
-    private func evaluate(script: String, eventData: [String: Any], context ctx: JSContext) -> JSEvaluationOutcome? {
-        ctx.setObject(eventData, forKeyedSubscript: "event" as NSString)
-        ctx.exception = nil
-
-        let wrappedScript = "(function(event, sharedState) { \(script) })(event, sharedState);"
-
-        var evaluationResult: [String: Any]?
-        var evaluationError: String?
-        let group = DispatchGroup()
-        group.enter()
-
-        evaluationQueue.async {
-            let jsResult = ctx.evaluateScript(wrappedScript)
-            if let exception = ctx.exception {
-                evaluationError = exception.description
-                ctx.exception = nil
-            } else {
-                evaluationResult = jsResult?.toDictionary() as? [String: Any]
-            }
-            group.leave()
-        }
-
-        if group.wait(timeout: .now() + jsEvaluationTimeout) == .timedOut {
-            log(.warning, "🚀 JS evaluation timed out after \(jsEvaluationTimeout)s — resetting context")
-            jsContext = makeJSContext()
-            return nil
-        }
-
-        if let error = evaluationError {
-            log(.warning, "🚀 JS evaluation error: \(error)")
-            return .scriptError(eventData, errorMessage: error)
-        }
-
-        return evaluationResult.map { .success($0) }
     }
 }
