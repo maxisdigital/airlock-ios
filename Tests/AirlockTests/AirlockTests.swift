@@ -600,3 +600,395 @@ final class ScriptEngineTests: XCTestCase {
     // works in production (returns nil to the caller, resets the context) but would
     // hang the test runner.
 }
+
+// MARK: - AccumulatorEngine Tests
+
+final class AccumulatorEngineUpdateTests: XCTestCase {
+
+    // MARK: - Count Mode
+
+    func testCountIncrementNoFilter() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "count", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: nil, itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "anything"])
+        XCTAssertEqual(state.count, 1)
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "other"])
+        XCTAssertEqual(state.count, 2)
+    }
+
+    func testCountIncrementWithFilter() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "count", persistence: "session",
+            incrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "add_to_cart"),
+            decrementFilter: nil, valueKey: nil, itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "add_to_cart"])
+        XCTAssertEqual(state.count, 1)
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "view_product"])
+        XCTAssertEqual(state.count, 1, "Non-matching event should not increment")
+    }
+
+    func testCountDecrement() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "count", persistence: "session",
+            incrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "add_to_cart"),
+            decrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "remove_from_cart"),
+            valueKey: nil, itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "add_to_cart"])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "add_to_cart"])
+        XCTAssertEqual(state.count, 2)
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "remove_from_cart"])
+        XCTAssertEqual(state.count, 1)
+    }
+
+    func testCountDecrementFloorsAtZero() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "count", persistence: "session",
+            incrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "add"),
+            decrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "remove"),
+            valueKey: nil, itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "remove"])
+        XCTAssertEqual(state.count, 0)
+    }
+
+    // MARK: - Sum Mode
+
+    func testSumIncrement() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "sum", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "9.99"]])
+        XCTAssertEqual(state.sum, 9.99, accuracy: 0.001)
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "5.50"]])
+        XCTAssertEqual(state.sum, 15.49, accuracy: 0.001)
+    }
+
+    func testSumDecrement() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "sum", persistence: "session",
+            incrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "add"),
+            decrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "remove"),
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "add", "contextdata": ["price": "20"]])
+        XCTAssertEqual(state.sum, 20.0, accuracy: 0.001)
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "remove", "contextdata": ["price": "8"]])
+        XCTAssertEqual(state.sum, 12.0, accuracy: 0.001)
+    }
+
+    func testSumMissingValueKeyUnchanged() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "sum", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        let state = AccumulatorEngine.AccumulatorState()
+        let updated = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["other": "5"]])
+        XCTAssertEqual(updated.sum, 0.0)
+    }
+
+    func testSumNonNumericValueIgnored() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "sum", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        let state = AccumulatorEngine.AccumulatorState()
+        let updated = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "abc"]])
+        XCTAssertEqual(updated.sum, 0.0)
+    }
+
+    // MARK: - Average Mode
+
+    func testAverageMultipleValues() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "average", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "10"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "20"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "30"]])
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "average"), "20")
+    }
+
+    func testAverageZeroCountReturnsEmpty() {
+        let state = AccumulatorEngine.AccumulatorState()
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "average"), "")
+    }
+
+    // MARK: - Max Mode
+
+    func testMaxFirstValue() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "max", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "15"]])
+        XCTAssertEqual(state.currentMax, 15.0)
+    }
+
+    func testMaxHigherValueReplaces() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "max", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "10"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "25"]])
+        XCTAssertEqual(state.currentMax, 25.0)
+    }
+
+    func testMaxLowerValueDoesNotReplace() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "max", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "25"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "10"]])
+        XCTAssertEqual(state.currentMax, 25.0)
+    }
+
+    func testMaxBeforeAnyMatchReturnsEmpty() {
+        let state = AccumulatorEngine.AccumulatorState()
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "max"), "")
+    }
+
+    // MARK: - Min Mode
+
+    func testMinFirstValue() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "min", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "15"]])
+        XCTAssertEqual(state.currentMin, 15.0)
+    }
+
+    func testMinLowerValueReplaces() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "min", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "20"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "5"]])
+        XCTAssertEqual(state.currentMin, 5.0)
+    }
+
+    func testMinHigherValueDoesNotReplace() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "min", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "5"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["price": "20"]])
+        XCTAssertEqual(state.currentMin, 5.0)
+    }
+
+    func testMinBeforeAnyMatchReturnsEmpty() {
+        let state = AccumulatorEngine.AccumulatorState()
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "min"), "")
+    }
+
+    // MARK: - Collect Distinct Mode
+
+    func testCollectDistinctAddsUniqueValues() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "collect_distinct", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.category", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "Electronics"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "Food"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "Toys"]])
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "collect_distinct"), "Electronics,Food,Toys")
+    }
+
+    func testCollectDistinctIgnoresDuplicates() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "collect_distinct", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.category", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "Food"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "Food"]])
+        XCTAssertEqual(state.items.count, 1)
+    }
+
+    func testCollectDistinctRespectsCap() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "collect_distinct", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.category", itemCap: 2
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "A"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "B"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "C"]])
+        XCTAssertEqual(state.items.count, 2, "Third item should be rejected due to cap")
+    }
+
+    func testCollectDistinctNoCap() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "collect_distinct", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.category", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        for i in 0..<10 {
+            state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "item\(i)"]])
+        }
+        XCTAssertEqual(state.items.count, 10, "All items should be accepted when cap is 0")
+    }
+}
+
+// MARK: - AccumulatorEngine Output Tests
+
+final class AccumulatorEngineOutputTests: XCTestCase {
+
+    func testCountOutput() {
+        var state = AccumulatorEngine.AccumulatorState()
+        state.count = 5
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "count"), "5")
+    }
+
+    func testSumOutputWholeNumber() {
+        var state = AccumulatorEngine.AccumulatorState()
+        state.sum = 42.0
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "sum"), "42")
+    }
+
+    func testSumOutputDecimal() {
+        var state = AccumulatorEngine.AccumulatorState()
+        state.sum = 42.5
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "sum"), "42.5")
+    }
+}
+
+// MARK: - AccumulatorEngine Config Parsing Tests
+
+final class AccumulatorEngineConfigTests: XCTestCase {
+
+    func testParseValidCountConfig() {
+        let dict: [String: Any] = [
+            "mode": "count",
+            "persistence": "user",
+            "incrementFilter": ["path": "action", "value": "add_to_cart"]
+        ]
+        let config = AccumulatorEngine.parseConfig(dict)
+        XCTAssertNotNil(config)
+        XCTAssertEqual(config?.mode, "count")
+        XCTAssertEqual(config?.persistence, "user")
+        XCTAssertEqual(config?.incrementFilter?.path, "action")
+        XCTAssertEqual(config?.incrementFilter?.value, "add_to_cart")
+    }
+
+    func testParseMissingModeReturnsNil() {
+        let dict: [String: Any] = ["persistence": "session"]
+        XCTAssertNil(AccumulatorEngine.parseConfig(dict))
+    }
+
+    func testParseInvalidModeReturnsNil() {
+        let dict: [String: Any] = ["mode": "histogram"]
+        XCTAssertNil(AccumulatorEngine.parseConfig(dict))
+    }
+
+    func testParseDefaultPersistenceIsSession() {
+        let dict: [String: Any] = ["mode": "count"]
+        let config = AccumulatorEngine.parseConfig(dict)
+        XCTAssertEqual(config?.persistence, "session")
+    }
+
+    func testParseDecrementFilterIgnoredForMax() {
+        let dict: [String: Any] = [
+            "mode": "max",
+            "decrementFilter": ["path": "action", "value": "remove"]
+        ]
+        let config = AccumulatorEngine.parseConfig(dict)
+        XCTAssertNil(config?.decrementFilter, "decrementFilter should be ignored for non-count/sum modes")
+    }
+}
+
+// MARK: - AccumulatorEngine Filter Matching Tests
+
+final class AccumulatorEngineFilterTests: XCTestCase {
+
+    func testFilterExactMatch() {
+        let filter = AccumulatorEngine.MatchFilter(path: "action", value: "add_to_cart")
+        XCTAssertTrue(AccumulatorEngine.matches(filter: filter, eventData: ["action": "add_to_cart"]))
+    }
+
+    func testFilterNoMatch() {
+        let filter = AccumulatorEngine.MatchFilter(path: "action", value: "add_to_cart")
+        XCTAssertFalse(AccumulatorEngine.matches(filter: filter, eventData: ["action": "view_product"]))
+    }
+
+    func testFilterNestedPath() {
+        let filter = AccumulatorEngine.MatchFilter(path: "contextdata.product_category", value: "Apparel")
+        XCTAssertTrue(AccumulatorEngine.matches(filter: filter, eventData: ["contextdata": ["product_category": "Apparel"]]))
+    }
+
+    func testFilterMissingPathReturnsFalse() {
+        let filter = AccumulatorEngine.MatchFilter(path: "contextdata.missing", value: "x")
+        XCTAssertFalse(AccumulatorEngine.matches(filter: filter, eventData: ["contextdata": ["other": "y"]]))
+    }
+}
+
+// MARK: - AccumulatorEngine Serialization Tests
+
+final class AccumulatorEngineSerializationTests: XCTestCase {
+
+    func testSerializeDeserializeRoundTrip() {
+        var state = AccumulatorEngine.AccumulatorState()
+        state.count = 3
+        state.sum = 42.5
+        state.currentMax = 20.0
+        state.currentMin = 5.0
+        state.items = Set(["A", "B", "C"])
+
+        let dict = AccumulatorEngine.serialize(state: state)
+        let restored = AccumulatorEngine.deserialize(dict)
+
+        XCTAssertEqual(restored.count, 3)
+        XCTAssertEqual(restored.sum, 42.5, accuracy: 0.001)
+        XCTAssertEqual(restored.currentMax, 20.0)
+        XCTAssertEqual(restored.currentMin, 5.0)
+        XCTAssertEqual(restored.items, Set(["A", "B", "C"]))
+    }
+
+    func testDeserializeEmptyDictReturnsDefaults() {
+        let state = AccumulatorEngine.deserialize([:])
+        XCTAssertEqual(state.count, 0)
+        XCTAssertEqual(state.sum, 0.0)
+        XCTAssertNil(state.currentMax)
+        XCTAssertNil(state.currentMin)
+        XCTAssertTrue(state.items.isEmpty)
+    }
+}

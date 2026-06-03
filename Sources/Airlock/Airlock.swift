@@ -16,9 +16,16 @@ public class Airlock: NSObject, Extension {
     /// Only written inside `queue`; read by `log(_:_:)` which is also called inside `queue`.
     private var configuredLogLevel: LogLevel = .error
 
-    /// Cached macro results — merged with lookup table results at event time.
+    /// Cached macro results — merged with lookup table and accumulator results at event time.
     /// Only written inside `queue`.
     private var macroResults: [String: Any] = [:]
+
+    /// Per-accumulator running state, keyed by accumulator name.
+    /// Only written inside `queue`.
+    private var accumulatorStates: [String: AccumulatorEngine.AccumulatorState] = [:]
+
+    /// UserDefaults key prefix for persisted accumulators.
+    private static let accumulatorPrefix = "com.maxisdigital.airlock.accumulator."
 
     /// Serial queue serialising all access to `scriptEngine` and the event cache.
     /// AEPCore's EventHub delivers events one-at-a-time per extension, but an explicit
@@ -71,6 +78,7 @@ public class Airlock: NSObject, Extension {
             listener: handleSharedStateChange
         )
 
+        loadPersistedAccumulators()
         createSharedState(data: [:], event: nil)
     }
 
@@ -94,7 +102,11 @@ public class Airlock: NSObject, Extension {
 
             guard let eventData = event.data else { return }
             self.eventCache.store(id: event.id.uuidString, data: eventData)
-            self.resolveLookupTables(eventData: eventData, for: event)
+
+            var results = self.macroResults
+            self.mergeLookupTableResults(into: &results, eventData: eventData, for: event)
+            self.mergeAccumulatorResults(into: &results, eventData: eventData, for: event)
+            self.createSharedState(data: results, event: event)
         }
     }
 
@@ -121,7 +133,7 @@ public class Airlock: NSObject, Extension {
                 self.log(.debug, "🚀 Consequence missing 'type' field")
                 return nil
             }
-            guard type == "evaluate-rules" else {
+            guard type == "evaluate-rules" || type == "reset-accumulators" else {
                 self.log(.debug, "🚀 Skipping consequence of unrecognised type: \(type)")
                 return nil
             }
@@ -129,6 +141,11 @@ public class Airlock: NSObject, Extension {
                 self.log(.debug, "🚀 Consequence 'detail' missing or not castable to [String: Any]")
                 return nil
             }
+            if type == "reset-accumulators" {
+                self.handleResetAccumulators(detail: detail, event: event)
+                return nil
+            }
+
             guard let script = detail["script"] as? String else {
                 self.log(.debug, "🚀 Consequence detail missing 'script'. Detail keys: \(Array(detail.keys))")
                 return nil
@@ -296,7 +313,7 @@ public class Airlock: NSObject, Extension {
     // MARK: - Lookup Table Resolution
 
     /// Must only be called from within `queue`.
-    private func resolveLookupTables(eventData: [String: Any], for event: Event) {
+    private func mergeLookupTableResults(into results: inout [String: Any], eventData: [String: Any], for event: Event) {
         let config = getSharedState(
             extensionName: "com.adobe.module.configuration",
             event: event
@@ -309,7 +326,6 @@ public class Airlock: NSObject, Extension {
 
         log(.debug, "🚀 Resolving \(tables.count) lookup table(s): \(Array(tables.keys).sorted())")
 
-        var results = macroResults
         for name in tables.keys.sorted() {
             guard let table = tables[name],
                   let sourcePath = table["sourcePath"] as? String,
@@ -331,8 +347,84 @@ public class Airlock: NSObject, Extension {
             results[name] = matched
             log(.debug, "🚀 Lookup '\(name)': '\(sourceValue)' → '\(matched)'")
         }
+    }
 
+    // MARK: - Accumulator Resolution
+
+    /// Must only be called from within `queue`.
+    private func mergeAccumulatorResults(into results: inout [String: Any], eventData: [String: Any], for event: Event) {
+        let config = getSharedState(
+            extensionName: "com.adobe.module.configuration",
+            event: event
+        )?.value
+
+        guard let accumulators = config?["airlock.accumulators"] as? [String: [String: Any]],
+              !accumulators.isEmpty else {
+            return
+        }
+
+        log(.debug, "🚀 Resolving \(accumulators.count) accumulator(s): \(Array(accumulators.keys).sorted())")
+
+        for name in accumulators.keys.sorted() {
+            guard let dict = accumulators[name],
+                  let accConfig = AccumulatorEngine.parseConfig(dict) else {
+                log(.warning, "🚀 Accumulator '\(name)' has invalid configuration — skipping")
+                continue
+            }
+
+            let currentState = accumulatorStates[name] ?? AccumulatorEngine.AccumulatorState()
+            let newState = AccumulatorEngine.update(state: currentState, config: accConfig, eventData: eventData)
+            accumulatorStates[name] = newState
+
+            if accConfig.persistence == "user" {
+                let key = Self.accumulatorPrefix + name
+                UserDefaults.standard.set(AccumulatorEngine.serialize(state: newState), forKey: key)
+            }
+
+            let output = AccumulatorEngine.outputValue(state: newState, mode: accConfig.mode)
+            results[name] = output
+            log(.debug, "🚀 Accumulator '\(name)' (\(accConfig.mode)): → '\(output)'")
+        }
+    }
+
+    /// Loads persisted accumulator states from UserDefaults on startup.
+    private func loadPersistedAccumulators() {
+        let allKeys = UserDefaults.standard.dictionaryRepresentation().keys
+        for key in allKeys where key.hasPrefix(Self.accumulatorPrefix) {
+            let name = String(key.dropFirst(Self.accumulatorPrefix.count))
+            if let dict = UserDefaults.standard.dictionary(forKey: key) {
+                accumulatorStates[name] = AccumulatorEngine.deserialize(dict)
+                Log.debug(label: friendlyName, "🚀 Loaded persisted accumulator '\(name)'")
+            }
+        }
+    }
+
+    /// Resets named accumulators and re-publishes shared state.
+    /// Must only be called from within `queue`.
+    private func handleResetAccumulators(detail: [String: Any], event: Event) {
+        guard let names = detail["accumulatorNames"] as? [String], !names.isEmpty else {
+            log(.debug, "🚀 Reset accumulators: no names provided")
+            return
+        }
+
+        log(.debug, "🚀 Resetting accumulators: \(names)")
+
+        for name in names {
+            accumulatorStates[name] = AccumulatorEngine.AccumulatorState()
+            let key = Self.accumulatorPrefix + name
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+
+        // Re-publish shared state with reset values
+        var results = macroResults
+        for (name, state) in accumulatorStates {
+            let config = getSharedState(
+                extensionName: "com.adobe.module.configuration",
+                event: event
+            )?.value
+            let mode = (config?["airlock.accumulators"] as? [String: [String: Any]])?[name]?["mode"] as? String ?? "count"
+            results[name] = AccumulatorEngine.outputValue(state: state, mode: mode)
+        }
         createSharedState(data: results, event: event)
-        log(.debug, "🚀 Published shared state with lookup results: \(results)")
     }
 }
