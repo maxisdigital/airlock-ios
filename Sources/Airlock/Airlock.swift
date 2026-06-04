@@ -133,7 +133,7 @@ public class Airlock: NSObject, Extension {
                 self.log(.debug, "🚀 Consequence missing 'type' field")
                 return nil
             }
-            guard type == "evaluate-rules" || type == "reset-accumulators" else {
+            guard type == "evaluate-rules" || type == "reset-accumulators" || type == "set-serialized-events" else {
                 self.log(.debug, "🚀 Skipping consequence of unrecognised type: \(type)")
                 return nil
             }
@@ -144,6 +144,9 @@ public class Airlock: NSObject, Extension {
             if type == "reset-accumulators" {
                 self.handleResetAccumulators(detail: detail, event: event)
                 return nil
+            }
+            if type == "set-serialized-events" {
+                return self.handleSetSerializedEvents(detail: detail, event: event)
             }
 
             guard let script = detail["script"] as? String else {
@@ -396,6 +399,149 @@ public class Airlock: NSObject, Extension {
                 accumulatorStates[name] = AccumulatorEngine.deserialize(dict)
                 Log.debug(label: friendlyName, "🚀 Loaded persisted accumulator '\(name)'")
             }
+        }
+    }
+
+    // MARK: - Set Serialized Events
+
+    /// Action handler for `set-serialized-events`. Resolves each event config
+    /// (contextdata key / UUID / ECID / literal) against the parent track event,
+    /// merges with any existing `&&events` value already on the event, and
+    /// returns the enriched event for dispatch. Returns nil if the parent
+    /// event data can't be located.
+    ///
+    /// Must only be called from within `queue`.
+    private func handleSetSerializedEvents(detail: [String: Any], event: Event) -> Event? {
+        guard let configs = detail["events"] as? [[String: Any]], !configs.isEmpty else {
+            log(.debug, "🚀 Set Serialized Events: no event configs in detail")
+            return nil
+        }
+
+        guard let parentID = event.parentID?.uuidString,
+              let eventData = eventCache.consume(id: parentID) else {
+            log(.debug, "🚀 Set Serialized Events: no cached event data for parent — skipping")
+            return nil
+        }
+
+        let originalType = eventData.keys.contains("action") ? "trackAction" : "trackState"
+        var contextdata = eventData["contextdata"] as? [String: Any] ?? [:]
+
+        // Run the enrichment pipeline so lookup tables and accumulators see this
+        // event and publish updated shared state. Their outputs aren't merged into
+        // the event we dispatch — Launch's rules engine has already pre-resolved
+        // {%%name%%} tokens in `detail` against the previous shared state — but
+        // running them here keeps cross-event state consistent (e.g. a purchase
+        // event still increments cartPurchaseCount before resetting accumulators).
+        var sharedStateResults: [String: Any] = macroResults
+        mergeLookupTableResults(into: &sharedStateResults, eventData: eventData, for: event)
+        mergeAccumulatorResults(into: &sharedStateResults, eventData: eventData, for: event)
+        createSharedState(data: sharedStateResults, event: event)
+
+        // Resolve each row into an EventEntry (or skip per the fallback policy).
+        var newEntries: [EventSerializerEngine.EventEntry] = []
+        for config in configs {
+            if let entry = resolveSerializedEventConfig(config, eventData: eventData, event: event) {
+                newEntries.append(entry)
+            }
+        }
+
+        // Merge with any existing &&events the app code or upstream rules set.
+        let existing = (contextdata["&&events"] as? String) ?? ""
+        let merged = EventSerializerEngine.mergeIntoString(existing: existing, newEntries: newEntries)
+
+        contextdata["&&events"] = merged
+        contextdata["airlock"] = Self.extensionVersion
+        contextdata["airlock_type"] = originalType
+
+        var resultData = eventData
+        resultData["contextdata"] = contextdata
+
+        log(.debug, "🚀 Set Serialized Events: dispatching with &&events='\(merged)'")
+        return Event(
+            name: "Airlock Processed Track",
+            type: EventType.genericTrack,
+            source: EventSource.requestContent,
+            data: resultData
+        )
+    }
+
+    /// Resolves a single event-row config from the action detail into an
+    /// EventEntry, or returns nil to indicate the row was skipped (either
+    /// because the name is missing or the missing-ID fallback says skip).
+    private func resolveSerializedEventConfig(
+        _ config: [String: Any],
+        eventData: [String: Any],
+        event: Event
+    ) -> EventSerializerEngine.EventEntry? {
+        guard let name = config["name"] as? String, !name.isEmpty else {
+            log(.debug, "🚀 Set Serialized Events: row with empty/missing event name — skipping")
+            return nil
+        }
+
+        let idSource = config["idSource"] as? [String: Any]
+        let valueSource = config["valueSource"] as? [String: Any]
+        let fallback = (config["missingIdFallback"] as? String) ?? "skip"
+
+        var resolvedID: String? = nil
+        if let source = idSource {
+            resolvedID = resolveSerializedSource(source, eventData: eventData, event: event)
+            if resolvedID == nil || resolvedID?.isEmpty == true {
+                switch fallback {
+                case "fireWithout":
+                    resolvedID = nil
+                case "autoUuid":
+                    resolvedID = UUID().uuidString
+                default: // "skip"
+                    log(.debug, "🚀 Set Serialized Events: '\(name)' has unresolved id — skipping per fallback")
+                    return nil
+                }
+            }
+        }
+
+        let resolvedValue = valueSource.flatMap {
+            resolveSerializedSource($0, eventData: eventData, event: event)
+        }
+
+        return EventSerializerEngine.EventEntry(name: name, serialID: resolvedID, value: resolvedValue)
+    }
+
+    /// Resolves an `{ type, value }` source descriptor into a string, or nil
+    /// if it can't be resolved. Recognised types:
+    /// - `contextdataKey` — dot-notation path into the event's data
+    /// - `uuid` — generates a fresh UUID per call
+    /// - `ecid` — reads `mid` from the Identity extension's shared state
+    /// - `literal` — uses `value` verbatim. Data-element tokens (`{%%name%%}`)
+    ///   are pre-resolved by Launch's rules engine before this code runs, so
+    ///   they look like literals from here.
+    private func resolveSerializedSource(
+        _ source: [String: Any],
+        eventData: [String: Any],
+        event: Event
+    ) -> String? {
+        guard let type = source["type"] as? String else { return nil }
+
+        switch type {
+        case "contextdataKey":
+            guard let path = source["value"] as? String, !path.isEmpty else { return nil }
+            return LookupEngine.resolveValueAtPath(path, in: eventData)
+
+        case "uuid":
+            return UUID().uuidString
+
+        case "ecid":
+            let identity = getSharedState(
+                extensionName: "com.adobe.module.identity",
+                event: event
+            )?.value
+            return identity?["mid"] as? String
+
+        case "literal":
+            let v = source["value"] as? String
+            return (v?.isEmpty == false) ? v : nil
+
+        default:
+            log(.debug, "🚀 Set Serialized Events: unknown source type '\(type)'")
+            return nil
         }
     }
 
