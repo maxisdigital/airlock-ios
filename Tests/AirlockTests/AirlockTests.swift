@@ -689,6 +689,23 @@ final class AccumulatorEngineUpdateTests: XCTestCase {
         XCTAssertEqual(state.sum, 12.0, accuracy: 0.001)
     }
 
+    func testSumDecrementFloorsAtZero() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "sum", persistence: "session",
+            incrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "add"),
+            decrementFilter: AccumulatorEngine.MatchFilter(path: "action", value: "remove"),
+            valueKey: "contextdata.price", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        // Decrement from zero must not produce a negative sum.
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "remove", "contextdata": ["price": "5"]])
+        XCTAssertEqual(state.sum, 0.0, accuracy: 0.001)
+        // Decrement larger than current sum also floors to zero, never goes negative.
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "add", "contextdata": ["price": "3"]])
+        state = AccumulatorEngine.update(state: state, config: config, eventData: ["action": "remove", "contextdata": ["price": "10"]])
+        XCTAssertEqual(state.sum, 0.0, accuracy: 0.001)
+    }
+
     func testSumMissingValueKeyUnchanged() {
         let config = AccumulatorEngine.AccumulatorConfig(
             mode: "sum", persistence: "session",
@@ -830,6 +847,20 @@ final class AccumulatorEngineUpdateTests: XCTestCase {
         XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "collect_distinct"), "Electronics,Food,Toys")
     }
 
+    func testCollectDistinctPreservesInsertionOrder() {
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "collect_distinct", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.category", itemCap: 0
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        // Insert in non-alphabetical order; output must preserve insertion order, not sort.
+        for category in ["zeta", "alpha", "mu"] {
+            state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": category]])
+        }
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "collect_distinct"), "zeta,alpha,mu")
+    }
+
     func testCollectDistinctIgnoresDuplicates() {
         let config = AccumulatorEngine.AccumulatorConfig(
             mode: "collect_distinct", persistence: "session",
@@ -889,6 +920,27 @@ final class AccumulatorEngineOutputTests: XCTestCase {
         var state = AccumulatorEngine.AccumulatorState()
         state.sum = 42.5
         XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "sum"), "42.5")
+    }
+
+    func testAverageOutputTruncatesFloatingPointNoise() {
+        // 10 / 3 = 3.333... — without precision capping this serialises as
+        // "3.3333333333333335" which is hostile in an Analytics report.
+        var state = AccumulatorEngine.AccumulatorState()
+        state.sum = 10.0
+        state.sampleCount = 3
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "average"), "3.3333")
+    }
+
+    func testSumModeDoesNotAffectAverageDenominator() {
+        // Regression guard: state.count must not be reused as the average denominator.
+        // If a user ever switches an accumulator from `sum` to `average`, average must
+        // start with sampleCount=0 even though count may be non-zero from past use.
+        var state = AccumulatorEngine.AccumulatorState()
+        state.count = 5      // legacy count from before mode switch
+        state.sum = 100.0
+        state.sampleCount = 0
+        XCTAssertEqual(AccumulatorEngine.outputValue(state: state, mode: "average"), "",
+                       "Average with sampleCount=0 must return empty string regardless of state.count")
     }
 }
 
@@ -971,16 +1023,18 @@ final class AccumulatorEngineSerializationTests: XCTestCase {
         state.sum = 42.5
         state.currentMax = 20.0
         state.currentMin = 5.0
-        state.items = Set(["A", "B", "C"])
+        state.sampleCount = 2
+        state.items = ["A", "B", "C"]
 
         let dict = AccumulatorEngine.serialize(state: state)
         let restored = AccumulatorEngine.deserialize(dict)
 
         XCTAssertEqual(restored.count, 3)
         XCTAssertEqual(restored.sum, 42.5, accuracy: 0.001)
+        XCTAssertEqual(restored.sampleCount, 2)
         XCTAssertEqual(restored.currentMax, 20.0)
         XCTAssertEqual(restored.currentMin, 5.0)
-        XCTAssertEqual(restored.items, Set(["A", "B", "C"]))
+        XCTAssertEqual(restored.items, ["A", "B", "C"], "Insertion order must survive a round-trip")
     }
 
     func testDeserializeEmptyDictReturnsDefaults() {
