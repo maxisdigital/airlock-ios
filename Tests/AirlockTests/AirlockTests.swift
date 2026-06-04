@@ -599,6 +599,57 @@ final class ScriptEngineTests: XCTestCase {
     // blocked even after the DispatchGroup timeout fires. The timeout protection
     // works in production (returns nil to the caller, resets the context) but would
     // hang the test runner.
+
+    // MARK: - serializeEvent helper
+
+    func testSerializeEventInjectsIntoEmptyEvents() {
+        let outcome = engine.evaluateRule(
+            script: "serializeEvent('event1', 'ORD-99'); return event;",
+            eventData: ["action": "tap", "contextdata": ["foo": "bar"]],
+            sharedState: [:]
+        )
+        guard case .success(let data) = outcome,
+              let cd = data["contextdata"] as? [String: Any] else {
+            return XCTFail("Expected success with contextdata")
+        }
+        XCTAssertEqual(cd["&&events"] as? String, "event1:ORD-99")
+    }
+
+    func testSerializeEventMergesAndOverridesByName() {
+        // Mirrors EventSerializerEngineMergeTests.testMergeNewWinsOnConflict —
+        // confirms the JS helper has the same semantics as the Swift engine.
+        let outcome = engine.evaluateRule(
+            script: """
+                serializeEvent('event1', 'NEW-ID');
+                return event;
+            """,
+            eventData: ["contextdata": ["&&events": "event1,event2=5"]],
+            sharedState: [:]
+        )
+        guard case .success(let data) = outcome,
+              let cd = data["contextdata"] as? [String: Any] else {
+            return XCTFail("Expected success with contextdata")
+        }
+        XCTAssertEqual(cd["&&events"] as? String, "event1:NEW-ID,event2=5")
+    }
+
+    func testSerializeEventCounterAndValuedForms() {
+        let outcome = engine.evaluateRule(
+            script: """
+                serializeEvent('event1');
+                serializeEvent('event2', null, 49.99);
+                serializeEvent('event3', 'ID', 5);
+                return event;
+            """,
+            eventData: ["contextdata": [:]],
+            sharedState: [:]
+        )
+        guard case .success(let data) = outcome,
+              let cd = data["contextdata"] as? [String: Any] else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(cd["&&events"] as? String, "event1,event2=49.99,event3:ID=5")
+    }
 }
 
 // MARK: - AccumulatorEngine Tests

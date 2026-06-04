@@ -182,6 +182,60 @@ final class ScriptEngine {
         var setTimeout = undefined;
         var setInterval = undefined;
         var setImmediate = undefined;
+
+        // ── serializeEvent() helper for Set Serialized Events parity ──
+        // Mirrors the Swift EventSerializerEngine: parses any existing
+        // event.contextdata['&&events'], merges in the new entry with action-wins
+        // semantics, writes the result back. Operates on the script's `event`
+        // variable, which is set per-evaluation by evaluateRule().
+        //
+        // Usage:
+        //   serializeEvent('event1', 'ORD-99')         serialised counter
+        //   serializeEvent('event1', 'ORD-99', 49.99)  serialised + value
+        //   serializeEvent('event1', null, 49.99)      counter with value
+        //   serializeEvent('event1')                   plain counter
+        function serializeEvent(name, serialID, value) {
+            if (typeof name !== 'string' || name.length === 0) return;
+            if (!event) return;
+            event.contextdata = event.contextdata || {};
+            var raw = event.contextdata['&&events'] || '';
+
+            var parsed = [];
+            var segs = raw.split(',');
+            for (var i = 0; i < segs.length; i++) {
+                var seg = segs[i].replace(/^\\s+|\\s+$/g, '');
+                if (!seg) continue;
+                var n = seg, sid = null, val = null;
+                var eq = n.indexOf('=');
+                if (eq >= 0) { val = n.substring(eq + 1) || null; n = n.substring(0, eq); }
+                var co = n.indexOf(':');
+                if (co >= 0) { sid = n.substring(co + 1) || null; n = n.substring(0, co); }
+                n = n.replace(/^\\s+|\\s+$/g, '');
+                if (n) parsed.push({ name: n, serialID: sid, value: val });
+            }
+
+            var override = {
+                name: name,
+                serialID: (serialID !== undefined && serialID !== null && serialID !== '') ? String(serialID) : null,
+                value:    (value    !== undefined && value    !== null && value    !== '') ? String(value)    : null
+            };
+
+            var found = false;
+            for (var j = 0; j < parsed.length; j++) {
+                if (parsed[j].name === name) { parsed[j] = override; found = true; break; }
+            }
+            if (!found) parsed.push(override);
+
+            var out = [];
+            for (var k = 0; k < parsed.length; k++) {
+                var p = parsed[k];
+                var s = p.name;
+                if (p.serialID) s += ':' + p.serialID;
+                if (p.value)    s += '=' + p.value;
+                out.push(s);
+            }
+            event.contextdata['&&events'] = out.join(',');
+        }
         """)
 
         ctx.exception = nil
