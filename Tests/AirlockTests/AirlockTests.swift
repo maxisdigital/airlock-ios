@@ -1046,3 +1046,139 @@ final class AccumulatorEngineSerializationTests: XCTestCase {
         XCTAssertTrue(state.items.isEmpty)
     }
 }
+
+// MARK: - EventSerializerEngine Parsing Tests
+
+final class EventSerializerEngineParsingTests: XCTestCase {
+
+    func testParseEmptyStringYieldsNoEntries() {
+        XCTAssertEqual(EventSerializerEngine.parse(""), [])
+    }
+
+    func testParseSingleCounter() {
+        let entries = EventSerializerEngine.parse("event1")
+        XCTAssertEqual(entries, [EventSerializerEngine.EventEntry(name: "event1", serialID: nil, value: nil)])
+    }
+
+    func testParseSingleValued() {
+        let entries = EventSerializerEngine.parse("event1=5")
+        XCTAssertEqual(entries, [EventSerializerEngine.EventEntry(name: "event1", serialID: nil, value: "5")])
+    }
+
+    func testParseSingleSerialised() {
+        let entries = EventSerializerEngine.parse("event1:ORD-99")
+        XCTAssertEqual(entries, [EventSerializerEngine.EventEntry(name: "event1", serialID: "ORD-99", value: nil)])
+    }
+
+    func testParseSerialisedAndValued() {
+        let entries = EventSerializerEngine.parse("event1:ORD-99=49.99")
+        XCTAssertEqual(entries, [EventSerializerEngine.EventEntry(name: "event1", serialID: "ORD-99", value: "49.99")])
+    }
+
+    func testParseMixedList() {
+        let entries = EventSerializerEngine.parse("event1,event2=3,event5:ABC,event7:XYZ=10")
+        XCTAssertEqual(entries.count, 4)
+        XCTAssertEqual(entries[0].name, "event1")
+        XCTAssertEqual(entries[1].value, "3")
+        XCTAssertEqual(entries[2].serialID, "ABC")
+        XCTAssertEqual(entries[3].serialID, "XYZ")
+        XCTAssertEqual(entries[3].value, "10")
+    }
+
+    func testParseStripsWhitespace() {
+        let entries = EventSerializerEngine.parse(" event1 , event2 = 5 ")
+        XCTAssertEqual(entries[0].name, "event1")
+        XCTAssertEqual(entries[1].name, "event2")
+    }
+
+    func testParseSkipsEmptySegments() {
+        let entries = EventSerializerEngine.parse("event1,,event2,")
+        XCTAssertEqual(entries.count, 2)
+    }
+
+    func testParseDropsMalformedNamelessSegment() {
+        // ":onlyserial=5" has no name; should be dropped, not crash.
+        let entries = EventSerializerEngine.parse("event1,:onlyserial=5,event2")
+        XCTAssertEqual(entries.map(\.name), ["event1", "event2"])
+    }
+}
+
+// MARK: - EventSerializerEngine Formatting Tests
+
+final class EventSerializerEngineFormattingTests: XCTestCase {
+
+    func testFormatRoundTrip() {
+        let raw = "event1,event2=3,event5:ABC,event7:XYZ=10"
+        let parsed = EventSerializerEngine.parse(raw)
+        XCTAssertEqual(EventSerializerEngine.format(parsed), raw)
+    }
+
+    func testFormatEmptyEntries() {
+        XCTAssertEqual(EventSerializerEngine.format([]), "")
+    }
+
+    func testFormatCounter() {
+        let entry = EventSerializerEngine.EventEntry(name: "event1", serialID: nil, value: nil)
+        XCTAssertEqual(EventSerializerEngine.format([entry]), "event1")
+    }
+
+    func testFormatSerialisedAndValued() {
+        let entry = EventSerializerEngine.EventEntry(name: "event1", serialID: "ORD-99", value: "49.99")
+        XCTAssertEqual(EventSerializerEngine.format([entry]), "event1:ORD-99=49.99")
+    }
+
+    func testFormatTreatsEmptyStringsAsAbsent() {
+        // A serialID/value of "" should not appear in the output as ":" or "=".
+        let entry = EventSerializerEngine.EventEntry(name: "event1", serialID: "", value: "")
+        XCTAssertEqual(EventSerializerEngine.format([entry]), "event1")
+    }
+}
+
+// MARK: - EventSerializerEngine Merge Tests
+
+final class EventSerializerEngineMergeTests: XCTestCase {
+
+    func testMergeIntoEmptyExisting() {
+        let new = [
+            EventSerializerEngine.EventEntry(name: "event1", serialID: "ABC", value: nil)
+        ]
+        let merged = EventSerializerEngine.merge(existing: [], new: new)
+        XCTAssertEqual(merged, new)
+    }
+
+    func testMergeAppendsNonOverlappingEntries() {
+        let existing = EventSerializerEngine.parse("event1,event2=5")
+        let new = EventSerializerEngine.parse("event3:XYZ")
+        let merged = EventSerializerEngine.merge(existing: existing, new: new)
+        XCTAssertEqual(EventSerializerEngine.format(merged), "event1,event2=5,event3:XYZ")
+    }
+
+    func testMergeNewWinsOnConflict() {
+        // existing has event1 as a plain counter; new specifies it serialised.
+        // Action intent wins.
+        let existing = EventSerializerEngine.parse("event1,event2=5")
+        let new = EventSerializerEngine.parse("event1:NEW-ID")
+        let merged = EventSerializerEngine.merge(existing: existing, new: new)
+        // Should keep event1 in its original position with the overridden form.
+        XCTAssertEqual(EventSerializerEngine.format(merged), "event1:NEW-ID,event2=5")
+    }
+
+    func testMergePreservesExistingPositionOnOverride() {
+        // Order of existing events should be retained even when overridden.
+        let existing = EventSerializerEngine.parse("eventA,eventB,eventC")
+        let new = EventSerializerEngine.parse("eventB:OVERRIDE")
+        let merged = EventSerializerEngine.merge(existing: existing, new: new)
+        XCTAssertEqual(EventSerializerEngine.format(merged), "eventA,eventB:OVERRIDE,eventC")
+    }
+
+    func testMergeIntoStringConvenience() {
+        let result = EventSerializerEngine.mergeIntoString(
+            existing: "event1,event2=5",
+            newEntries: [
+                EventSerializerEngine.EventEntry(name: "event1", serialID: "ORD-99", value: nil),
+                EventSerializerEngine.EventEntry(name: "event10", serialID: "VISITOR-A", value: nil)
+            ]
+        )
+        XCTAssertEqual(result, "event1:ORD-99,event2=5,event10:VISITOR-A")
+    }
+}
