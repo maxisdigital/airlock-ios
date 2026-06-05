@@ -412,6 +412,14 @@ public class Airlock: NSObject, Extension {
     ///
     /// Must only be called from within `queue`.
     private func handleSetSerializedEvents(detail: [String: Any], event: Event) -> Event? {
+        // Honour the same `enabled` flag the evaluate-rules branch checks, so
+        // authors can pause an action from the rules JSON without rebuilding
+        // the library.
+        guard detail["enabled"] as? Bool != false else {
+            log(.debug, "🚀 Set Serialized Events: consequence disabled — skipping")
+            return nil
+        }
+
         guard let configs = detail["events"] as? [[String: Any]], !configs.isEmpty else {
             log(.debug, "🚀 Set Serialized Events: no event configs in detail")
             return nil
@@ -426,16 +434,10 @@ public class Airlock: NSObject, Extension {
         let originalType = eventData.keys.contains("action") ? "trackAction" : "trackState"
         var contextdata = eventData["contextdata"] as? [String: Any] ?? [:]
 
-        // Run the enrichment pipeline so lookup tables and accumulators see this
-        // event and publish updated shared state. Their outputs aren't merged into
-        // the event we dispatch — Launch's rules engine has already pre-resolved
-        // {%%name%%} tokens in `detail` against the previous shared state — but
-        // running them here keeps cross-event state consistent (e.g. a purchase
-        // event still increments cartPurchaseCount before resetting accumulators).
-        var sharedStateResults: [String: Any] = macroResults
-        mergeLookupTableResults(into: &sharedStateResults, eventData: eventData, for: event)
-        mergeAccumulatorResults(into: &sharedStateResults, eventData: eventData, for: event)
-        createSharedState(data: sharedStateResults, event: event)
+        // The enrichment pipeline (lookup tables + accumulators) was already run
+        // and its shared state published by handleGenericTrackRequest when the
+        // parent track event arrived. Don't re-run it here — accumulator updates
+        // are not idempotent and would double-increment counts/sums per dispatch.
 
         // Resolve each row into an EventEntry (or skip per the fallback policy).
         var newEntries: [EventSerializerEngine.EventEntry] = []
@@ -449,7 +451,12 @@ public class Airlock: NSObject, Extension {
         let existing = (contextdata["&&events"] as? String) ?? ""
         let merged = EventSerializerEngine.mergeIntoString(existing: existing, newEntries: newEntries)
 
-        contextdata["&&events"] = merged
+        // Only write &&events if we actually produced something — otherwise we'd
+        // pollute the dispatched event with an empty key that downstream Analytics
+        // processing may treat as an explicit "clear all events" signal.
+        if !merged.isEmpty {
+            contextdata["&&events"] = merged
+        }
         contextdata["airlock"] = Self.extensionVersion
         contextdata["airlock_type"] = originalType
 

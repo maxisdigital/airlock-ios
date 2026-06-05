@@ -79,10 +79,21 @@ enum EventSerializerEngine {
         entries.map(formatSingle).joined(separator: ",")
     }
 
+    /// Reserved characters in the `&&events` wire format. If any of these
+    /// appear in a field, the next parse will mis-split the entry — e.g. a
+    /// serial ID containing `,` would be read as a new event. We strip them
+    /// at format time rather than failing loudly so a bad input from a
+    /// helper (or untrusted upstream `&&events` string) degrades gracefully.
+    private static let reservedChars: Set<Character> = [",", ":", "="]
+
+    private static func sanitise(_ s: String) -> String {
+        String(s.filter { !reservedChars.contains($0) })
+    }
+
     private static func formatSingle(_ entry: EventEntry) -> String {
-        var s = entry.name
-        if let id = entry.serialID, !id.isEmpty { s += ":\(id)" }
-        if let v = entry.value, !v.isEmpty { s += "=\(v)" }
+        var s = sanitise(entry.name)
+        if let id = entry.serialID, !id.isEmpty { s += ":\(sanitise(id))" }
+        if let v = entry.value, !v.isEmpty { s += "=\(sanitise(v))" }
         return s
     }
 

@@ -633,6 +633,21 @@ final class ScriptEngineTests: XCTestCase {
         XCTAssertEqual(cd["&&events"] as? String, "event1:NEW-ID,event2=5")
     }
 
+    func testSerializeEventStripsReservedCharsInArguments() {
+        // JS-side regression: arguments containing reserved chars must not
+        // forge new events in the wire format.
+        let outcome = engine.evaluateRule(
+            script: "serializeEvent('event1', 'ORD,99', '5:bad'); return event;",
+            eventData: ["contextdata": [:]],
+            sharedState: [:]
+        )
+        guard case .success(let data) = outcome,
+              let cd = data["contextdata"] as? [String: Any] else {
+            return XCTFail("Expected success")
+        }
+        XCTAssertEqual(cd["&&events"] as? String, "event1:ORD99=5bad")
+    }
+
     func testSerializeEventCounterAndValuedForms() {
         let outcome = engine.evaluateRule(
             script: """
@@ -1182,6 +1197,21 @@ final class EventSerializerEngineFormattingTests: XCTestCase {
         // A serialID/value of "" should not appear in the output as ":" or "=".
         let entry = EventSerializerEngine.EventEntry(name: "event1", serialID: "", value: "")
         XCTAssertEqual(EventSerializerEngine.format([entry]), "event1")
+    }
+
+    func testFormatStripsReservedCharsToBlockInjection() {
+        // A serialID containing a comma must not be able to forge a new
+        // event entry on the next parse. Reserved chars (, : =) are removed
+        // from name, serialID, and value at format time.
+        let entry = EventSerializerEngine.EventEntry(
+            name: "event1,evil",
+            serialID: "ORD,99=bad",
+            value: "5:trick"
+        )
+        let out = EventSerializerEngine.format([entry])
+        XCTAssertEqual(out, "event1evil:ORD99bad=5trick")
+        // Round-trip: re-parsing the output yields exactly one entry, not two.
+        XCTAssertEqual(EventSerializerEngine.parse(out).count, 1)
     }
 }
 

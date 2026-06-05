@@ -196,7 +196,16 @@ final class ScriptEngine {
         //   serializeEvent('event1')                   plain counter
         function serializeEvent(name, serialID, value) {
             if (typeof name !== 'string' || name.length === 0) return;
-            if (!event) return;
+            // `event` is bound for rule evaluation but NOT for macro evaluation.
+            // Use typeof so the unbound case is a guard rather than a ReferenceError.
+            if (typeof event === 'undefined' || !event) return;
+
+            // Strip reserved wire-format chars so user-supplied IDs/values can't
+            // forge new entries on the next parse. Matches EventSerializerEngine.sanitise.
+            function clean(s) {
+                return String(s).replace(/[,:=]/g, '');
+            }
+
             event.contextdata = event.contextdata || {};
             var raw = event.contextdata['&&events'] || '';
 
@@ -214,15 +223,16 @@ final class ScriptEngine {
                 if (n) parsed.push({ name: n, serialID: sid, value: val });
             }
 
+            var cleanName = clean(name);
             var override = {
-                name: name,
-                serialID: (serialID !== undefined && serialID !== null && serialID !== '') ? String(serialID) : null,
-                value:    (value    !== undefined && value    !== null && value    !== '') ? String(value)    : null
+                name: cleanName,
+                serialID: (serialID !== undefined && serialID !== null && serialID !== '') ? clean(serialID) : null,
+                value:    (value    !== undefined && value    !== null && value    !== '') ? clean(value)    : null
             };
 
             var found = false;
             for (var j = 0; j < parsed.length; j++) {
-                if (parsed[j].name === name) { parsed[j] = override; found = true; break; }
+                if (parsed[j].name === cleanName) { parsed[j] = override; found = true; break; }
             }
             if (!found) parsed.push(override);
 
