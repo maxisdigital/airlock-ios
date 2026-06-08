@@ -4,7 +4,7 @@ import JavaScriptCore
 
 final class AirlockTests: XCTestCase {
     func testExtensionVersion() {
-        XCTAssertEqual(Airlock.extensionVersion, "0.3.12")
+        XCTAssertEqual(Airlock.extensionVersion, "0.3.13")
     }
 }
 
@@ -647,6 +647,35 @@ final class ScriptEngineTests: XCTestCase {
             return XCTFail("Expected success")
         }
         XCTAssertEqual(cd["&&events"] as? String, "event1:ORD99=5bad")
+    }
+
+    func testBuildProductStringHelperWritesContextdata() {
+        // Smoke test that the JS-side helper produces a Swift-engine-equivalent
+        // result for a simple two-product case. Full coverage of merch/event
+        // combinations lives in the Swift ProductStringEngine tests; this
+        // confirms only that the helper is wired and writes back to `event`.
+        let outcome = engine.evaluateRule(
+            script: """
+                buildProductString({
+                    products: [
+                        { name: 'T-Shirt', cat: 'Apparel', qty: '2', price: '29.99' },
+                        { name: 'Mug',     cat: 'Accessories', qty: '1', price: '12.50' }
+                    ],
+                    idKey: 'name',
+                    categoryKey: 'cat',
+                    quantityKey: 'qty',
+                    unitPriceKey: 'price'
+                });
+                return event;
+            """,
+            eventData: ["contextdata": [:]],
+            sharedState: [:]
+        )
+        guard case .success(let data) = outcome,
+              let cd = data["contextdata"] as? [String: Any] else {
+            return XCTFail("Expected success with contextdata")
+        }
+        XCTAssertEqual(cd["&&products"] as? String, "Apparel;T-Shirt;2;59.98;;,Accessories;Mug;1;12.5;;")
     }
 
     func testSerializeEventCounterAndValuedForms() {

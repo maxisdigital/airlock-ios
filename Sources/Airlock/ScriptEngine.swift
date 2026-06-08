@@ -246,6 +246,121 @@ final class ScriptEngine {
             }
             event.contextdata['&&events'] = out.join(',');
         }
+
+        // ── buildProductString() helper for Product String Builder parity ──
+        // Constructs Adobe's `&&products` wire format from an array of product
+        // objects and per-row config. Mirrors the Swift ProductStringEngine
+        // behaviour: sanitises reserved chars (| ; ,), multiplies quantity by
+        // unit price, applies per-product conditions, and coerces boolean
+        // event flags. Writes the result to event.contextdata['&&products'].
+        //
+        // Usage:
+        //   buildProductString({
+        //     products: [{name:'T',cat:'A',qty:'2',price:'9.99'}],
+        //     idKey: 'name',
+        //     categoryKey: 'cat',           // or categoryLiteral
+        //     quantityKey: 'qty',
+        //     unitPriceKey: 'price',
+        //     evars: [{target:'eVar15', objectKey:'color'}],
+        //     events: [{target:'event20'}, {target:'event30', objectKey:'on_sale', isBoolean:true}],
+        //     reset: true
+        //   });
+        function buildProductString(opts) {
+            if (typeof event === 'undefined' || !event) return;
+            opts = opts || {};
+            if (!opts.products || !opts.products.length || !opts.idKey) return;
+
+            function sanProd(s) {
+                return String(s).replace(/\\|/g, '~').replace(/;/g, ':').replace(/,/g, '.');
+            }
+            function pathLookup(obj, path) {
+                if (typeof path !== 'string' || !path) return undefined;
+                var parts = path.split('.');
+                var cur = obj;
+                for (var i = 0; i < parts.length; i++) {
+                    if (cur === null || typeof cur !== 'object') return undefined;
+                    cur = cur[parts[i]];
+                }
+                return cur;
+            }
+            function asString(v) {
+                return (v === null || v === undefined) ? '' : String(v);
+            }
+            function computeTotal(q, p) {
+                var qn = parseFloat(q), pn = parseFloat(p);
+                if (!isNaN(qn) && !isNaN(pn)) {
+                    var t = qn * pn;
+                    if (t === Math.floor(t)) return String(Math.floor(t));
+                    return String(parseFloat(t.toFixed(2)));
+                }
+                return p || '';
+            }
+            function conditionMatches(cond, product) {
+                if (!cond || !cond.path) return true;
+                var actual = asString(pathLookup(product, cond.path));
+                if (!actual) return false;
+                // No glob in JS helper for v1; analysts who need globbing should
+                // use the standalone action which goes through Swift's LookupEngine.
+                return actual === String(cond.value);
+            }
+            function coerceBool(s) {
+                var v = String(s).toLowerCase();
+                if (v === 'true' || v === 'yes' || v === '1') return '1';
+                if (v === 'false' || v === 'no' || v === '0') return '0';
+                return String(s);
+            }
+            function rowValue(rule, product) {
+                if (rule.objectKey) return asString(pathLookup(product, rule.objectKey));
+                if (rule.literal !== undefined && rule.literal !== null) return String(rule.literal);
+                return '';
+            }
+
+            var slices = [];
+            for (var i = 0; i < opts.products.length; i++) {
+                var p = opts.products[i];
+                var id = asString(pathLookup(p, opts.idKey));
+                if (!id) continue;
+                var category;
+                if (opts.categoryKey) category = asString(pathLookup(p, opts.categoryKey));
+                else if (opts.categoryLiteral) category = String(opts.categoryLiteral);
+                else category = '';
+                var qty = opts.quantityKey ? asString(pathLookup(p, opts.quantityKey)) : '';
+                var price = opts.unitPriceKey ? asString(pathLookup(p, opts.unitPriceKey)) : '';
+                var total = computeTotal(qty, price);
+
+                var evParts = [], evarParts = [];
+                var evRules = opts.events || [];
+                for (var j = 0; j < evRules.length; j++) {
+                    var r = evRules[j];
+                    if (!r.target || !conditionMatches(r.condition, p)) continue;
+                    var v = rowValue(r, p);
+                    if (!v) { evParts.push(r.target); }
+                    else { evParts.push(r.target + '=' + sanProd(r.isBoolean ? coerceBool(v) : v)); }
+                }
+                var evRules2 = opts.evars || [];
+                for (var k = 0; k < evRules2.length; k++) {
+                    var rv = evRules2[k];
+                    if (!rv.target || !conditionMatches(rv.condition, p)) continue;
+                    var vv = rowValue(rv, p);
+                    if (!vv) continue;
+                    evarParts.push(rv.target + '=' + sanProd(vv));
+                }
+
+                slices.push(sanProd(category) + ';' + sanProd(id) + ';' + qty + ';' + total + ';' + evParts.join('|') + ';' + evarParts.join('|'));
+            }
+            var newProducts = slices.join(',');
+
+            event.contextdata = event.contextdata || {};
+            var existing = event.contextdata['&&products'] || '';
+            var resetMode = opts.reset === false ? 'append' : 'reset';
+            if (resetMode === 'append' && existing && newProducts) {
+                event.contextdata['&&products'] = existing + ',' + newProducts;
+            } else if (resetMode === 'append' && existing) {
+                event.contextdata['&&products'] = existing;
+            } else if (newProducts) {
+                event.contextdata['&&products'] = newProducts;
+            }
+        }
         """)
 
         ctx.exception = nil
