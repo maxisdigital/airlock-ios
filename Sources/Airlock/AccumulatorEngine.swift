@@ -184,13 +184,18 @@ enum AccumulatorEngine {
                   let raw = LookupEngine.resolveValueAtPath(valueKey, in: eventData) else {
                 return state
             }
-            if s.items.contains(raw) {
+            // Strip the configured delimiter from the incoming value so a value
+            // containing the delimiter (e.g. "outdoor|garden" with delimiter "|")
+            // can't forge phantom list items on the next parse downstream.
+            // Same hazard EventSerializerEngine.sanitise solves for &&events.
+            let cleaned = raw.replacingOccurrences(of: config.delimiter, with: "")
+            if s.items.contains(cleaned) {
                 return state
             }
             if config.itemCap > 0 && s.items.count >= config.itemCap {
                 return state
             }
-            s.items.append(raw)
+            s.items.append(cleaned)
 
         default:
             break

@@ -4,7 +4,7 @@ import JavaScriptCore
 
 final class AirlockTests: XCTestCase {
     func testExtensionVersion() {
-        XCTAssertEqual(Airlock.extensionVersion, "0.3.11")
+        XCTAssertEqual(Airlock.extensionVersion, "0.3.12")
     }
 }
 
@@ -200,6 +200,16 @@ final class DataElementEvaluationTests: XCTestCase {
         // so the second script can observe whether the first one polluted the prototype.
         _ = engine.evaluateMacro(script: "({}).__proto__.polluted = true;", sharedState: [:])
         assertEmpty(engine.evaluateMacro(script: "return ({}).polluted;", sharedState: [:]))
+    }
+
+    func testThrownExceptionDoesNotLeakIntoNextMacro() {
+        // Regression guard: ScriptEngine.evaluateMacro clears ctx.exception before
+        // each call. If that ever stops happening, a thrown error from a previous
+        // evaluation would be observed by the next macro's exception check and
+        // collapse a perfectly good return value to .empty. assertSuccess proves
+        // the second macro ran cleanly and produced its value.
+        _ = engine.evaluateMacro(script: "throw new Error('boom');", sharedState: [:])
+        assertSuccess(engine.evaluateMacro(script: "return 'ok';", sharedState: [:]), equals: "ok")
     }
 
     func testConstructorChainIsBlocked() {
@@ -941,6 +951,33 @@ final class AccumulatorEngineUpdateTests: XCTestCase {
         state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "B"]])
         state = AccumulatorEngine.update(state: state, config: config, eventData: ["contextdata": ["category": "C"]])
         XCTAssertEqual(state.items.count, 2, "Third item should be rejected due to cap")
+    }
+
+    func testCollectDistinctStripsConfiguredDelimiterFromItems() {
+        // An item value containing the configured delimiter would otherwise forge
+        // phantom list items on the next downstream parse. Mirrors the sanitisation
+        // EventSerializerEngine.format applies to &&events entries.
+        let config = AccumulatorEngine.AccumulatorConfig(
+            mode: "collect_distinct", persistence: "session",
+            incrementFilter: nil, decrementFilter: nil,
+            valueKey: "contextdata.category", itemCap: 0,
+            delimiter: "|"
+        )
+        var state = AccumulatorEngine.AccumulatorState()
+        state = AccumulatorEngine.update(state: state, config: config,
+                                         eventData: ["contextdata": ["category": "outdoor|garden"]])
+        state = AccumulatorEngine.update(state: state, config: config,
+                                         eventData: ["contextdata": ["category": "sports"]])
+        XCTAssertEqual(
+            AccumulatorEngine.outputValue(state: state, mode: "collect_distinct", delimiter: "|"),
+            "outdoorgarden|sports"
+        )
+        // Critical: a downstream parser splitting on "|" must see exactly 2 entries.
+        XCTAssertEqual(
+            AccumulatorEngine.outputValue(state: state, mode: "collect_distinct", delimiter: "|")
+                .split(separator: "|").count,
+            2
+        )
     }
 
     func testCollectDistinctUsesConfiguredDelimiter() {

@@ -6,7 +6,7 @@ public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
     public let name = "com.maxisdigital.airlock"
     public let friendlyName = "Airlock"
-    public static let extensionVersion = "0.3.11"
+    public static let extensionVersion = "0.3.12"
     public let metadata: [String: String]? = nil
 
     private let scriptEngine = ScriptEngine()
@@ -578,11 +578,18 @@ public class Airlock: NSObject, Extension {
                 extensionName: "com.adobe.module.configuration",
                 event: event
             )?.value
+            // Run the same parser the merge path uses so the reset-time output
+            // can't drift from the regular update-time output (e.g. if validation
+            // tightens, both paths see the change at once).
             let accDict = (config?["airlock.accumulators"] as? [String: [String: Any]])?[name] ?? [:]
-            let mode = (accDict["mode"] as? String) ?? "count"
-            let rawDelimiter = (accDict["delimiter"] as? String) ?? ","
-            let delimiter = AccumulatorEngine.allowedDelimiters.contains(rawDelimiter) ? rawDelimiter : ","
-            results[name] = AccumulatorEngine.outputValue(state: state, mode: mode, delimiter: delimiter)
+            if let accConfig = AccumulatorEngine.parseConfig(accDict) {
+                results[name] = AccumulatorEngine.outputValue(state: state, mode: accConfig.mode, delimiter: accConfig.delimiter)
+            } else {
+                // Accumulator was reset before its config was ever stored — fall
+                // back to count mode with the default delimiter so we still emit
+                // a value rather than dropping the key from shared state.
+                results[name] = AccumulatorEngine.outputValue(state: state, mode: "count")
+            }
         }
         createSharedState(data: results, event: event)
     }
