@@ -6,7 +6,7 @@ public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
     public let name = "com.maxisdigital.airlock"
     public let friendlyName = "Airlock"
-    public static let extensionVersion = "0.3.12"
+    public static let extensionVersion = "0.3.13"
     public let metadata: [String: String]? = nil
 
     private let scriptEngine = ScriptEngine()
