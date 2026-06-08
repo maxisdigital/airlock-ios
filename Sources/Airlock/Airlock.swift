@@ -133,7 +133,7 @@ public class Airlock: NSObject, Extension {
                 self.log(.debug, "🚀 Consequence missing 'type' field")
                 return nil
             }
-            guard type == "evaluate-rules" || type == "reset-accumulators" || type == "set-serialized-events" else {
+            guard type == "evaluate-rules" || type == "reset-accumulators" || type == "set-serialized-events" || type == "build-product-string" else {
                 self.log(.debug, "🚀 Skipping consequence of unrecognised type: \(type)")
                 return nil
             }
@@ -147,6 +147,9 @@ public class Airlock: NSObject, Extension {
             }
             if type == "set-serialized-events" {
                 return self.handleSetSerializedEvents(detail: detail, event: event)
+            }
+            if type == "build-product-string" {
+                return self.handleBuildProductString(detail: detail, event: event)
             }
 
             guard let script = detail["script"] as? String else {
@@ -592,5 +595,157 @@ public class Airlock: NSObject, Extension {
             }
         }
         createSharedState(data: results, event: event)
+    }
+
+    // MARK: - Product String Builder
+
+    /// Action handler for `build-product-string`. Constructs `&&products` from
+    /// a configured product array in the parent track event, merges with any
+    /// existing `&&products` if `resetMode == "append"`, builds the trigger
+    /// `&&events` (reusing the Set Serialized Events resolution helpers), and
+    /// dispatches the enriched event.
+    ///
+    /// Must only be called from within `queue`.
+    private func handleBuildProductString(detail: [String: Any], event: Event) -> Event? {
+        guard detail["enabled"] as? Bool != false else {
+            log(.debug, "🚀 Product String Builder: consequence disabled — skipping")
+            return nil
+        }
+
+        guard let productArrayKey = detail["productArrayKey"] as? String, !productArrayKey.isEmpty,
+              let idKey = detail["idKey"] as? String, !idKey.isEmpty else {
+            log(.debug, "🚀 Product String Builder: missing required productArrayKey or idKey")
+            return nil
+        }
+
+        guard let parentID = event.parentID?.uuidString,
+              let eventData = eventCache.consume(id: parentID) else {
+            log(.debug, "🚀 Product String Builder: no cached event data for parent — skipping")
+            return nil
+        }
+
+        let originalType = eventData.keys.contains("action") ? "trackAction" : "trackState"
+        var contextdata = eventData["contextdata"] as? [String: Any] ?? [:]
+
+        // 1. Extract the product array. extractProductArray handles native arrays,
+        //    JSON strings, and single-dict auto-wrap.
+        let products = ProductStringEngine.extractProductArray(at: productArrayKey, from: eventData)
+
+        // 2. Build the field mapping + merchandising rules from detail.
+        let mapping = ProductStringEngine.FieldMapping(
+            idSource: .objectKey(idKey),
+            category: parseValueSource(detail["categorySource"] as? [String: Any]),
+            quantityKey: (detail["quantityKey"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            unitPriceKey: (detail["unitPriceKey"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        )
+        let merchEvars = parseMerchandisingRules(detail["merchEvars"] as? [[String: Any]] ?? [], requireValue: true)
+        let merchEvents = parseMerchandisingRules(detail["merchEvents"] as? [[String: Any]] ?? [], requireValue: false)
+
+        // 3. Construct the products string.
+        let newProducts = ProductStringEngine.format(
+            products: products,
+            mapping: mapping,
+            merchEvars: merchEvars,
+            merchEvents: merchEvents
+        )
+
+        // 4. Merge with existing &&products per resetMode. Default is "reset",
+        //    which matches the web-extension's behaviour: the rule fully owns
+        //    the products field. "append" is for chained rules where multiple
+        //    actions contribute product entries.
+        let resetMode = (detail["resetMode"] as? String) ?? "reset"
+        let existingProducts = (contextdata["&&products"] as? String) ?? ""
+        let mergedProducts: String
+        if resetMode == "append", !existingProducts.isEmpty, !newProducts.isEmpty {
+            mergedProducts = "\(existingProducts),\(newProducts)"
+        } else if resetMode == "append", !existingProducts.isEmpty {
+            mergedProducts = existingProducts
+        } else {
+            mergedProducts = newProducts
+        }
+        if !mergedProducts.isEmpty {
+            contextdata["&&products"] = mergedProducts
+        }
+
+        // 5. Build trigger events using the same resolution machinery as
+        //    set-serialized-events. Then auto-add the product-scoped custom
+        //    event names so analysts don't have to declare them twice.
+        var triggerEntries: [EventSerializerEngine.EventEntry] = []
+        if let configs = detail["triggerEvents"] as? [[String: Any]] {
+            for config in configs {
+                if let entry = resolveSerializedEventConfig(config, eventData: eventData, event: event) {
+                    triggerEntries.append(entry)
+                }
+            }
+        }
+        for eventName in ProductStringEngine.customEventNames(merchEvents: merchEvents) {
+            // Plain counter entries — Adobe Analytics counts them once per hit;
+            // duplication with an existing serialised entry of the same name is
+            // handled by EventSerializerEngine.merge (existing-wins is desired
+            // here since the trigger entry carries the deliberate config).
+            triggerEntries.append(EventSerializerEngine.EventEntry(name: eventName, serialID: nil, value: nil))
+        }
+
+        let existingEvents = (contextdata["&&events"] as? String) ?? ""
+        let mergedEvents = EventSerializerEngine.mergeIntoString(existing: existingEvents, newEntries: triggerEntries)
+        if !mergedEvents.isEmpty {
+            contextdata["&&events"] = mergedEvents
+        }
+
+        contextdata["airlock"] = Self.extensionVersion
+        contextdata["airlock_type"] = originalType
+
+        var resultData = eventData
+        resultData["contextdata"] = contextdata
+
+        log(.debug, "🚀 Product String Builder: dispatching with &&products='\(mergedProducts)' &&events='\(mergedEvents)'")
+        return Event(
+            name: "Airlock Processed Track",
+            type: EventType.genericTrack,
+            source: EventSource.requestContent,
+            data: resultData
+        )
+    }
+
+    /// Parses one `{ type, value }` source descriptor from the consequence detail
+    /// into the engine's `ValueSource`. Used for category and merchandising values.
+    private func parseValueSource(_ source: [String: Any]?) -> ProductStringEngine.ValueSource {
+        guard let source, let type = source["type"] as? String else { return .none }
+        switch type {
+        case "literal":
+            let v = (source["value"] as? String) ?? ""
+            return v.isEmpty ? .none : .literal(v)
+        case "objectKey":
+            let v = (source["value"] as? String) ?? ""
+            return v.isEmpty ? .none : .objectKey(v)
+        default:
+            return .none
+        }
+    }
+
+    /// Parses the merchandising rows from the consequence detail. `requireValue`
+    /// differentiates eVar rows (must have a value source) from event rows
+    /// (may be plain counter events with no value).
+    private func parseMerchandisingRules(_ raw: [[String: Any]], requireValue: Bool) -> [ProductStringEngine.MerchandisingRule] {
+        raw.compactMap { row in
+            guard let target = row["target"] as? String, !target.isEmpty else { return nil }
+            let valueSource = parseValueSource(row["valueSource"] as? [String: Any])
+            if requireValue, case .none = valueSource { return nil }
+
+            var condition: ProductStringEngine.MatchFilter? = nil
+            if let c = row["condition"] as? [String: Any],
+               let path = c["path"] as? String, !path.isEmpty,
+               let value = c["value"] as? String {
+                condition = ProductStringEngine.MatchFilter(path: path, value: value)
+            }
+
+            let isBoolean = (row["isBoolean"] as? Bool) ?? false
+            return ProductStringEngine.MerchandisingRule(
+                condition: condition,
+                target: target,
+                valueSource: valueSource,
+                isBooleanEvent: isBoolean
+            )
+        }
     }
 }
