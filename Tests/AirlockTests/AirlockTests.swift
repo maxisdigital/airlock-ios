@@ -1357,3 +1357,269 @@ final class EventSerializerEngineMergeTests: XCTestCase {
         XCTAssertEqual(result, "event1:ORD-99,event2=5,event10:VISITOR-A")
     }
 }
+
+// MARK: - ProductStringEngine Format Tests
+
+final class ProductStringEngineFormatTests: XCTestCase {
+
+    private let basicMapping = ProductStringEngine.FieldMapping(
+        idSource: .objectKey("name"),
+        category: .objectKey("cat"),
+        quantityKey: "qty",
+        unitPriceKey: "price"
+    )
+
+    func testFormatSingleProductWithAllFields() {
+        let products: [ProductStringEngine.Product] = [
+            ["name": "T-Shirt", "cat": "Apparel", "qty": "2", "price": "29.99"]
+        ]
+        let out = ProductStringEngine.format(
+            products: products,
+            mapping: basicMapping,
+            merchEvars: [],
+            merchEvents: []
+        )
+        XCTAssertEqual(out, "Apparel;T-Shirt;2;59.98;;")
+    }
+
+    func testFormatMultipleProductsAreCommaSeparated() {
+        let products: [ProductStringEngine.Product] = [
+            ["name": "T-Shirt", "cat": "Apparel", "qty": "2", "price": "29.99"],
+            ["name": "Mug", "cat": "Accessories", "qty": "1", "price": "12.50"]
+        ]
+        let out = ProductStringEngine.format(
+            products: products,
+            mapping: basicMapping,
+            merchEvars: [],
+            merchEvents: []
+        )
+        XCTAssertEqual(out, "Apparel;T-Shirt;2;59.98;;,Accessories;Mug;1;12.5;;")
+    }
+
+    func testFormatSkipsProductsMissingID() {
+        let products: [ProductStringEngine.Product] = [
+            ["name": "T-Shirt"],
+            ["cat": "Apparel"],  // no name → drop entirely
+            ["name": "Mug"]
+        ]
+        let out = ProductStringEngine.format(
+            products: products,
+            mapping: ProductStringEngine.FieldMapping(
+                idSource: .objectKey("name"),
+                category: .objectKey("cat"),
+                quantityKey: nil, unitPriceKey: nil
+            ),
+            merchEvars: [],
+            merchEvents: []
+        )
+        XCTAssertEqual(out, ";T-Shirt;;;;,;Mug;;;;")
+    }
+
+    func testFormatStaticCategory() {
+        let products: [ProductStringEngine.Product] = [["name": "T-Shirt"]]
+        let out = ProductStringEngine.format(
+            products: products,
+            mapping: ProductStringEngine.FieldMapping(
+                idSource: .objectKey("name"),
+                category: .literal("Apparel"),
+                quantityKey: nil, unitPriceKey: nil
+            ),
+            merchEvars: [],
+            merchEvents: []
+        )
+        XCTAssertEqual(out, "Apparel;T-Shirt;;;;")
+    }
+
+    func testMerchandisingEvarsAppliedConditionally() {
+        // eVar15 always, eVar10 only for Apparel.
+        let products: [ProductStringEngine.Product] = [
+            ["name": "T-Shirt", "cat": "Apparel", "color": "Blue"],
+            ["name": "Mug", "cat": "Accessories", "color": "Red"]
+        ]
+        let evars = [
+            ProductStringEngine.MerchandisingRule(
+                condition: ProductStringEngine.MatchFilter(path: "cat", value: "Apparel"),
+                target: "eVar10",
+                valueSource: .literal("clothing_promo"),
+                isBooleanEvent: false
+            ),
+            ProductStringEngine.MerchandisingRule(
+                condition: nil,
+                target: "eVar15",
+                valueSource: .objectKey("color"),
+                isBooleanEvent: false
+            )
+        ]
+        let out = ProductStringEngine.format(
+            products: products,
+            mapping: ProductStringEngine.FieldMapping(
+                idSource: .objectKey("name"),
+                category: .objectKey("cat"),
+                quantityKey: nil, unitPriceKey: nil
+            ),
+            merchEvars: evars,
+            merchEvents: []
+        )
+        XCTAssertEqual(
+            out,
+            "Apparel;T-Shirt;;;;eVar10=clothing_promo|eVar15=Blue,Accessories;Mug;;;;eVar15=Red"
+        )
+    }
+
+    func testCustomEventValueAndBooleanFlag() {
+        let products: [ProductStringEngine.Product] = [
+            ["name": "T-Shirt", "price": "29.99", "on_sale": "true"]
+        ]
+        let events = [
+            // Plain counter, no value
+            ProductStringEngine.MerchandisingRule(
+                condition: nil, target: "event20",
+                valueSource: .none, isBooleanEvent: false
+            ),
+            // Value from object
+            ProductStringEngine.MerchandisingRule(
+                condition: nil, target: "event50",
+                valueSource: .objectKey("price"), isBooleanEvent: false
+            ),
+            // Boolean flag — coerces "true" to "1"
+            ProductStringEngine.MerchandisingRule(
+                condition: nil, target: "event30",
+                valueSource: .objectKey("on_sale"), isBooleanEvent: true
+            )
+        ]
+        let out = ProductStringEngine.format(
+            products: products,
+            mapping: ProductStringEngine.FieldMapping(
+                idSource: .objectKey("name"),
+                category: .none,
+                quantityKey: nil, unitPriceKey: "price"
+            ),
+            merchEvars: [],
+            merchEvents: events
+        )
+        XCTAssertEqual(out, ";T-Shirt;;29.99;event20|event50=29.99|event30=1;")
+    }
+
+    func testCustomEventNamesAggregatedAcrossRules() {
+        let events = [
+            ProductStringEngine.MerchandisingRule(condition: nil, target: "event20", valueSource: .none, isBooleanEvent: false),
+            ProductStringEngine.MerchandisingRule(condition: nil, target: "event50", valueSource: .objectKey("price"), isBooleanEvent: false),
+            // Duplicate target — should appear once in the auto-added set
+            ProductStringEngine.MerchandisingRule(
+                condition: ProductStringEngine.MatchFilter(path: "cat", value: "Apparel"),
+                target: "event20",
+                valueSource: .none, isBooleanEvent: false
+            )
+        ]
+        XCTAssertEqual(ProductStringEngine.customEventNames(merchEvents: events), ["event20", "event50"])
+    }
+}
+
+// MARK: - ProductStringEngine Sanitisation Tests
+
+final class ProductStringEngineSanitiseTests: XCTestCase {
+
+    func testSanitiseReplacesPipeSemiColonComma() {
+        XCTAssertEqual(ProductStringEngine.sanitise("a|b;c,d"), "a~b:c.d")
+    }
+
+    func testSanitiseLeavesOtherCharsAlone() {
+        XCTAssertEqual(ProductStringEngine.sanitise("hello world 123"), "hello world 123")
+    }
+
+    func testFormatSanitisesInjectionAttempt() {
+        // A product name containing a comma must not forge a new product entry on parse.
+        let products: [ProductStringEngine.Product] = [
+            ["name": "Evil,Product", "qty": "1", "price": "5"]
+        ]
+        let out = ProductStringEngine.format(
+            products: products,
+            mapping: ProductStringEngine.FieldMapping(
+                idSource: .objectKey("name"),
+                category: .none,
+                quantityKey: "qty", unitPriceKey: "price"
+            ),
+            merchEvars: [],
+            merchEvents: []
+        )
+        // Splitting the output on commas must yield exactly one product entry.
+        XCTAssertEqual(out.split(separator: ",").count, 1)
+        XCTAssertEqual(out, ";Evil.Product;1;5;;")
+    }
+}
+
+// MARK: - ProductStringEngine Price Tests
+
+final class ProductStringEnginePriceTests: XCTestCase {
+
+    func testTotalMultipliesQuantityAndUnitPrice() {
+        XCTAssertEqual(ProductStringEngine.computeTotal(quantity: "2", unitPrice: "29.99"), "59.98")
+    }
+
+    func testTotalDropsTrailingZeros() {
+        // 1 x 12.50 = 12.50 → trim trailing zero
+        XCTAssertEqual(ProductStringEngine.computeTotal(quantity: "1", unitPrice: "12.50"), "12.5")
+    }
+
+    func testTotalWholeNumberHasNoDecimals() {
+        XCTAssertEqual(ProductStringEngine.computeTotal(quantity: "3", unitPrice: "10"), "30")
+    }
+
+    func testTotalFallsBackToUnitPriceWhenQuantityMissing() {
+        XCTAssertEqual(ProductStringEngine.computeTotal(quantity: "", unitPrice: "29.99"), "29.99")
+    }
+
+    func testTotalEmptyWhenBothMissing() {
+        XCTAssertEqual(ProductStringEngine.computeTotal(quantity: "", unitPrice: ""), "")
+    }
+}
+
+// MARK: - ProductStringEngine Array Extraction Tests
+
+final class ProductStringEngineArrayExtractionTests: XCTestCase {
+
+    func testExtractFromNativeArray() {
+        let data: [String: Any] = [
+            "products": [["name": "T-Shirt"], ["name": "Mug"]]
+        ]
+        let out = ProductStringEngine.extractProductArray(at: "products", from: data)
+        XCTAssertEqual(out.count, 2)
+        XCTAssertEqual(out[0]["name"] as? String, "T-Shirt")
+    }
+
+    func testExtractWrapsSingleDictInArray() {
+        let data: [String: Any] = [
+            "product": ["name": "T-Shirt"]
+        ]
+        let out = ProductStringEngine.extractProductArray(at: "product", from: data)
+        XCTAssertEqual(out.count, 1)
+        XCTAssertEqual(out[0]["name"] as? String, "T-Shirt")
+    }
+
+    func testExtractParsesJSONString() {
+        let data: [String: Any] = [
+            "products": "[{\"name\":\"T-Shirt\"},{\"name\":\"Mug\"}]"
+        ]
+        let out = ProductStringEngine.extractProductArray(at: "products", from: data)
+        XCTAssertEqual(out.count, 2)
+        XCTAssertEqual(out[1]["name"] as? String, "Mug")
+    }
+
+    func testExtractReturnsEmptyOnMalformedJSON() {
+        let data: [String: Any] = [
+            "products": "not json"
+        ]
+        // [[String: Any]] isn't Equatable; assert on count instead.
+        XCTAssertEqual(ProductStringEngine.extractProductArray(at: "products", from: data).count, 0)
+    }
+
+    func testExtractFromNestedPath() {
+        let data: [String: Any] = [
+            "contextdata": [
+                "cart": ["items": [["name": "T-Shirt"]]]
+            ]
+        ]
+        let out = ProductStringEngine.extractProductArray(at: "contextdata.cart.items", from: data)
+        XCTAssertEqual(out.count, 1)
+    }
+}
