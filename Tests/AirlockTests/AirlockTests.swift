@@ -943,6 +943,47 @@ final class AccumulatorEngineUpdateTests: XCTestCase {
         XCTAssertEqual(state.items.count, 2, "Third item should be rejected due to cap")
     }
 
+    func testCollectDistinctUsesConfiguredDelimiter() {
+        // collect_distinct output joins items with the configured delimiter
+        // rather than the default comma. Useful when the consuming Analytics
+        // variable already uses comma as a separator (list props/vars).
+        var state = AccumulatorEngine.AccumulatorState()
+        state.items = ["produce", "bakery", "frozen"]
+        XCTAssertEqual(
+            AccumulatorEngine.outputValue(state: state, mode: "collect_distinct", delimiter: "|"),
+            "produce|bakery|frozen"
+        )
+    }
+
+    func testCollectDistinctDefaultsToCommaWhenDelimiterOmitted() {
+        // The delimiter parameter is optional — back-compat for any caller
+        // still using the pre-#50 two-arg form.
+        var state = AccumulatorEngine.AccumulatorState()
+        state.items = ["a", "b"]
+        XCTAssertEqual(
+            AccumulatorEngine.outputValue(state: state, mode: "collect_distinct"),
+            "a,b"
+        )
+    }
+
+    func testParseConfigRejectsUnknownDelimiter() {
+        // A delimiter not in the allowed set must fall back to "," rather than
+        // letting an arbitrary string (or a multi-char value) slip through.
+        let cfg = AccumulatorEngine.parseConfig([
+            "mode": "collect_distinct",
+            "delimiter": "<>"  // not allowed
+        ])
+        XCTAssertEqual(cfg?.delimiter, ",")
+    }
+
+    func testParseConfigAcceptsPipeDelimiter() {
+        let cfg = AccumulatorEngine.parseConfig([
+            "mode": "collect_distinct",
+            "delimiter": "|"
+        ])
+        XCTAssertEqual(cfg?.delimiter, "|")
+    }
+
     func testCollectDistinctNoCap() {
         let config = AccumulatorEngine.AccumulatorConfig(
             mode: "collect_distinct", persistence: "session",

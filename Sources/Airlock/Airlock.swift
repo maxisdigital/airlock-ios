@@ -384,7 +384,7 @@ public class Airlock: NSObject, Extension {
                 UserDefaults.standard.set(AccumulatorEngine.serialize(state: newState), forKey: key)
             }
 
-            let output = AccumulatorEngine.outputValue(state: newState, mode: accConfig.mode)
+            let output = AccumulatorEngine.outputValue(state: newState, mode: accConfig.mode, delimiter: accConfig.delimiter)
             results[name] = output
             log(.debug, "🚀 Accumulator '\(name)' (\(accConfig.mode)): → '\(output)'")
         }
@@ -578,8 +578,11 @@ public class Airlock: NSObject, Extension {
                 extensionName: "com.adobe.module.configuration",
                 event: event
             )?.value
-            let mode = (config?["airlock.accumulators"] as? [String: [String: Any]])?[name]?["mode"] as? String ?? "count"
-            results[name] = AccumulatorEngine.outputValue(state: state, mode: mode)
+            let accDict = (config?["airlock.accumulators"] as? [String: [String: Any]])?[name] ?? [:]
+            let mode = (accDict["mode"] as? String) ?? "count"
+            let rawDelimiter = (accDict["delimiter"] as? String) ?? ","
+            let delimiter = AccumulatorEngine.allowedDelimiters.contains(rawDelimiter) ? rawDelimiter : ","
+            results[name] = AccumulatorEngine.outputValue(state: state, mode: mode, delimiter: delimiter)
         }
         createSharedState(data: results, event: event)
     }

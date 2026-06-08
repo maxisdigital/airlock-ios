@@ -26,7 +26,31 @@ enum AccumulatorEngine {
         let decrementFilter: MatchFilter?
         let valueKey: String?
         let itemCap: Int
+        let delimiter: String  // collect_distinct output separator
+
+        init(
+            mode: String,
+            persistence: String,
+            incrementFilter: MatchFilter?,
+            decrementFilter: MatchFilter?,
+            valueKey: String?,
+            itemCap: Int,
+            delimiter: String = ","
+        ) {
+            self.mode = mode
+            self.persistence = persistence
+            self.incrementFilter = incrementFilter
+            self.decrementFilter = decrementFilter
+            self.valueKey = valueKey
+            self.itemCap = itemCap
+            self.delimiter = delimiter
+        }
     }
+
+    /// Delimiters the user may choose for `collect_distinct` output. The set is
+    /// deliberately narrow — anything outside this list is rejected at config
+    /// parse time and silently falls back to "," for safety.
+    static let allowedDelimiters: Set<String> = ["|", ":", ";", ",", "-", "+", "&"]
 
     // MARK: - Config Parsing
 
@@ -60,13 +84,21 @@ enum AccumulatorEngine {
         let valueKey = dict["valueKey"] as? String
         let itemCap = dict["itemCap"] as? Int ?? 0
 
+        // Accept the user's delimiter only if it's in the allowed set. Anything
+        // else (including an empty string or a stray multi-char value) falls
+        // back to "," so existing configs without the field — and bogus
+        // configs from a future schema mismatch — both keep working.
+        let rawDelimiter = (dict["delimiter"] as? String) ?? ","
+        let delimiter = allowedDelimiters.contains(rawDelimiter) ? rawDelimiter : ","
+
         return AccumulatorConfig(
             mode: mode,
             persistence: persistence,
             incrementFilter: incrementFilter,
             decrementFilter: decrementFilter,
             valueKey: valueKey,
-            itemCap: itemCap
+            itemCap: itemCap,
+            delimiter: delimiter
         )
     }
 
@@ -187,7 +219,10 @@ enum AccumulatorEngine {
 
     // MARK: - Output
 
-    static func outputValue(state: AccumulatorState, mode: String) -> String {
+    /// Renders the accumulator state into the string Airlock publishes to shared
+    /// state. `delimiter` only matters for `collect_distinct`; other modes ignore
+    /// it. Default is "," for back-compat with existing call sites and configs.
+    static func outputValue(state: AccumulatorState, mode: String, delimiter: String = ",") -> String {
         switch mode {
         case "count":
             return "\(state.count)"
@@ -208,7 +243,7 @@ enum AccumulatorEngine {
             return formatDouble(value)
 
         case "collect_distinct":
-            return state.items.joined(separator: ",")
+            return state.items.joined(separator: delimiter)
 
         default:
             return ""
