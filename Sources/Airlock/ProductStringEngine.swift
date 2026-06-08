@@ -101,7 +101,9 @@ enum ProductStringEngine {
 
         // Always emit all six semicolon-separated slots so the resulting string
         // is unambiguously parseable, even when trailing slots are empty.
-        return "\(category);\(id);\(quantity);\(totalPrice);\(events);\(evars)"
+        // Sanitise quantity and totalPrice as well — a comma in a locale-formatted
+        // quantity ("2,5") or a free-form price would otherwise tear the wire format.
+        return "\(category);\(id);\(sanitise(quantity));\(sanitise(totalPrice));\(events);\(evars)"
     }
 
     // MARK: - Merchandising helpers
@@ -169,15 +171,17 @@ enum ProductStringEngine {
 
     // MARK: - Sanitisation
 
-    /// Replace the three characters that have structural meaning in the &&products
+    /// Replace the four characters that have structural meaning in the &&products
     /// wire format with safe substitutes, matching the web-side AA Product String
-    /// Builder extension's behaviour exactly so consultants moving between web and
-    /// mobile see consistent output.
+    /// Builder extension's behaviour. `=` is the target/value separator inside
+    /// the events and evars slots — without stripping it, a value like
+    /// `"red=primary"` from a CMS would mis-parse downstream.
     static func sanitise(_ s: String) -> String {
         var out = s
         out = out.replacingOccurrences(of: "|", with: "~")
         out = out.replacingOccurrences(of: ";", with: ":")
         out = out.replacingOccurrences(of: ",", with: ".")
+        out = out.replacingOccurrences(of: "=", with: "-")
         return out
     }
 

@@ -4,7 +4,7 @@ import JavaScriptCore
 
 final class AirlockTests: XCTestCase {
     func testExtensionVersion() {
-        XCTAssertEqual(Airlock.extensionVersion, "0.3.13")
+        XCTAssertEqual(Airlock.extensionVersion, "0.3.14")
     }
 }
 
@@ -1554,6 +1554,32 @@ final class ProductStringEngineSanitiseTests: XCTestCase {
 
     func testSanitiseLeavesOtherCharsAlone() {
         XCTAssertEqual(ProductStringEngine.sanitise("hello world 123"), "hello world 123")
+    }
+
+    func testSanitiseAlsoStripsEqualsSign() {
+        // = is the target/value separator inside events/evars slots. A merch
+        // value like "red=primary" would otherwise mis-parse downstream.
+        XCTAssertEqual(ProductStringEngine.sanitise("red=primary"), "red-primary")
+    }
+
+    func testQuantityWithCommaDoesNotBreakWireFormat() {
+        // A locale-formatted quantity like "1,000" would otherwise split the
+        // product string at the comma. Sanitisation collapses it to "1.000".
+        let products: [ProductStringEngine.Product] = [
+            ["name": "T-Shirt", "qty": "1,000", "price": "29.99"]
+        ]
+        let out = ProductStringEngine.format(
+            products: products,
+            mapping: ProductStringEngine.FieldMapping(
+                idSource: .objectKey("name"),
+                category: .none,
+                quantityKey: "qty", unitPriceKey: "price"
+            ),
+            merchEvars: [], merchEvents: []
+        )
+        // Critical: splitting on commas must yield exactly one product entry.
+        XCTAssertEqual(out.split(separator: ",").count, 1)
+        XCTAssertTrue(out.contains("1.000"))
     }
 
     func testFormatSanitisesInjectionAttempt() {

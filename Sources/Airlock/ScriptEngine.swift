@@ -271,7 +271,10 @@ final class ScriptEngine {
             if (!opts.products || !opts.products.length || !opts.idKey) return;
 
             function sanProd(s) {
-                return String(s).replace(/\\|/g, '~').replace(/;/g, ':').replace(/,/g, '.');
+                // Mirror ProductStringEngine.sanitise — four reserved chars in &&products:
+                // | (item sep in events/evars), ; (slot sep), , (product sep),
+                // = (target/value sep within events/evars).
+                return String(s).replace(/\\|/g, '~').replace(/;/g, ':').replace(/,/g, '.').replace(/=/g, '-');
             }
             function pathLookup(obj, path) {
                 if (typeof path !== 'string' || !path) return undefined;
@@ -346,7 +349,7 @@ final class ScriptEngine {
                     evarParts.push(rv.target + '=' + sanProd(vv));
                 }
 
-                slices.push(sanProd(category) + ';' + sanProd(id) + ';' + qty + ';' + total + ';' + evParts.join('|') + ';' + evarParts.join('|'));
+                slices.push(sanProd(category) + ';' + sanProd(id) + ';' + sanProd(qty) + ';' + sanProd(total) + ';' + evParts.join('|') + ';' + evarParts.join('|'));
             }
             var newProducts = slices.join(',');
 

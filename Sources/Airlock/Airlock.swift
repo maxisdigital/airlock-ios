@@ -6,7 +6,7 @@ public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
     public let name = "com.maxisdigital.airlock"
     public let friendlyName = "Airlock"
-    public static let extensionVersion = "0.3.13"
+    public static let extensionVersion = "0.3.14"
     public let metadata: [String: String]? = nil
 
     private let scriptEngine = ScriptEngine()
@@ -653,18 +653,27 @@ public class Airlock: NSObject, Extension {
         //    which matches the web-extension's behaviour: the rule fully owns
         //    the products field. "append" is for chained rules where multiple
         //    actions contribute product entries.
+        //
+        //    Reset must be authoritative — when the action's product array is
+        //    empty, the user's "reset" choice means "wipe", not "leave alone".
+        //    Otherwise an upstream value would silently survive a reset and
+        //    debugging "why is there stale &&products on this hit" becomes very
+        //    hard.
         let resetMode = (detail["resetMode"] as? String) ?? "reset"
         let existingProducts = (contextdata["&&products"] as? String) ?? ""
-        let mergedProducts: String
-        if resetMode == "append", !existingProducts.isEmpty, !newProducts.isEmpty {
-            mergedProducts = "\(existingProducts),\(newProducts)"
-        } else if resetMode == "append", !existingProducts.isEmpty {
-            mergedProducts = existingProducts
-        } else {
-            mergedProducts = newProducts
-        }
-        if !mergedProducts.isEmpty {
-            contextdata["&&products"] = mergedProducts
+        if resetMode == "append" {
+            if !existingProducts.isEmpty, !newProducts.isEmpty {
+                contextdata["&&products"] = "\(existingProducts),\(newProducts)"
+            } else if !newProducts.isEmpty {
+                contextdata["&&products"] = newProducts
+            }
+            // Append + no new + existing existed: leave the existing value alone.
+        } else { // "reset"
+            if newProducts.isEmpty {
+                contextdata.removeValue(forKey: "&&products")
+            } else {
+                contextdata["&&products"] = newProducts
+            }
         }
 
         // 5. Build trigger events using the same resolution machinery as
@@ -678,11 +687,13 @@ public class Airlock: NSObject, Extension {
                 }
             }
         }
-        for eventName in ProductStringEngine.customEventNames(merchEvents: merchEvents) {
-            // Plain counter entries — Adobe Analytics counts them once per hit;
-            // duplication with an existing serialised entry of the same name is
-            // handled by EventSerializerEngine.merge (existing-wins is desired
-            // here since the trigger entry carries the deliberate config).
+        // Auto-add product-scoped custom event names — but skip any name the
+        // analyst already configured as a trigger event, since EventSerializerEngine.merge
+        // is new-wins by name. Appending a plain counter would override the
+        // analyst's deliberate serial ID / value, silently losing dedup config.
+        let configuredNames = Set(triggerEntries.map(\.name))
+        for eventName in ProductStringEngine.customEventNames(merchEvents: merchEvents)
+            where !configuredNames.contains(eventName) {
             triggerEntries.append(EventSerializerEngine.EventEntry(name: eventName, serialID: nil, value: nil))
         }
 
@@ -698,7 +709,8 @@ public class Airlock: NSObject, Extension {
         var resultData = eventData
         resultData["contextdata"] = contextdata
 
-        log(.debug, "🚀 Product String Builder: dispatching with &&products='\(mergedProducts)' &&events='\(mergedEvents)'")
+        let finalProducts = (contextdata["&&products"] as? String) ?? ""
+        log(.debug, "🚀 Product String Builder: dispatching with &&products='\(finalProducts)' &&events='\(mergedEvents)'")
         return Event(
             name: "Airlock Processed Track",
             type: EventType.genericTrack,
@@ -732,10 +744,14 @@ public class Airlock: NSObject, Extension {
             let valueSource = parseValueSource(row["valueSource"] as? [String: Any])
             if requireValue, case .none = valueSource { return nil }
 
+            // Both path AND value must be non-empty to count as a real condition.
+            // A path with empty value would otherwise be interpreted as "match
+            // only when the field is empty" — almost certainly not the analyst's
+            // intent for a half-filled row. Treat it as unconditional.
             var condition: ProductStringEngine.MatchFilter? = nil
             if let c = row["condition"] as? [String: Any],
                let path = c["path"] as? String, !path.isEmpty,
-               let value = c["value"] as? String {
+               let value = c["value"] as? String, !value.isEmpty {
                 condition = ProductStringEngine.MatchFilter(path: path, value: value)
             }
 
