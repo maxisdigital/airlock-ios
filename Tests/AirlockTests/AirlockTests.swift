@@ -11,214 +11,205 @@ final class AirlockTests: XCTestCase {
 // MARK: - Data Element Evaluation Tests
 
 /// Tests the JavaScript evaluation patterns used by Airlock's data element resolution.
-/// Uses a sandboxed JSContext matching Airlock's `makeJSContext()` implementation.
+/// Drives `ScriptEngine.evaluateMacro` directly so the production sandbox setup
+/// is the one under test — no parallel copy of the sandbox script to drift.
 final class DataElementEvaluationTests: XCTestCase {
 
-    private var ctx: JSContext!
+    private var engine: ScriptEngine!
 
     override func setUp() {
         super.setUp()
-        ctx = makeSandboxedContext()
+        engine = ScriptEngine()
     }
 
     override func tearDown() {
-        ctx = nil
+        engine = nil
         super.tearDown()
     }
 
     // MARK: - Helpers
 
-    private func makeSandboxedContext() -> JSContext {
-        let ctx = JSContext()! // swiftlint:disable:this force_unwrapping
-        ctx.evaluateScript("""
-        Object.defineProperty(Object.prototype, 'constructor', {
-            value: undefined, writable: false, configurable: false
-        });
-        Object.freeze(Object.prototype);
-        Object.freeze(Array.prototype);
-        Object.freeze(String.prototype);
-        Object.freeze(Number.prototype);
-        Object.freeze(Boolean.prototype);
-        Object.freeze(Date.prototype);
-        Object.freeze(RegExp.prototype);
-        Object.freeze(Error.prototype);
-        Object.freeze(Function.prototype);
-        delete Object.getPrototypeOf;
-        delete Object.setPrototypeOf;
-        delete Object.defineProperty;
-        delete Object.defineProperties;
-        delete Object.getOwnPropertyDescriptor;
-        delete Object.getOwnPropertyDescriptors;
-        delete Object.freeze;
-        delete Object.seal;
-        delete Object.preventExtensions;
-        var eval = undefined;
-        var Function = undefined;
-        var setTimeout = undefined;
-        var setInterval = undefined;
-        var setImmediate = undefined;
-        """)
-        ctx.exception = nil
-        return ctx
+    /// Assert that the outcome is `.success` and the unwrapped value equals
+    /// `expected` (comparing as String). Fails with a descriptive message if
+    /// the script suppressed, errored, or timed out.
+    private func assertSuccess(
+        _ outcome: ScriptEngine.MacroOutcome,
+        equals expected: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        guard case .success(let value) = outcome else {
+            XCTFail("Expected .success but got \(outcome)", file: file, line: line)
+            return
+        }
+        // Numbers come back from JSC as NSNumber; coerce to String for comparison.
+        XCTAssertEqual("\(value)", expected, file: file, line: line)
     }
 
-    /// Evaluates a data element script in the same IIFE pattern Airlock uses.
-    /// Returns the raw JSValue result.
-    private func evaluateDataElement(_ script: String, sharedState: [String: Any] = [:]) -> JSValue? {
-        ctx.setObject(sharedState, forKeyedSubscript: "sharedState" as NSString)
-        ctx.exception = nil
-        let wrapped = "(function(sharedState) { \(script) })(sharedState);"
-        return ctx.evaluateScript(wrapped)
+    private func assertEmpty(
+        _ outcome: ScriptEngine.MacroOutcome,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        if case .empty = outcome { return }
+        XCTFail("Expected .empty but got \(outcome)", file: file, line: line)
     }
 
     // MARK: - Return Type Tests
 
     func testReturnsString() {
-        let result = evaluateDataElement("return 'hello';")
-        XCTAssertEqual(result?.toString(), "hello")
+        assertSuccess(engine.evaluateMacro(script: "return 'hello';", sharedState: [:]), equals: "hello")
     }
 
     func testReturnsNumber() {
-        let result = evaluateDataElement("return 42;")
-        XCTAssertEqual(result?.toInt32(), 42)
+        assertSuccess(engine.evaluateMacro(script: "return 42;", sharedState: [:]), equals: "42")
     }
 
     func testReturnsBoolean() {
-        let result = evaluateDataElement("return true;")
-        XCTAssertTrue(result?.toBool() == true)
+        // coerceJSValue returns Bool for boolean results; "\(true)" → "true".
+        assertSuccess(engine.evaluateMacro(script: "return true;", sharedState: [:]), equals: "true")
     }
 
     func testReturnsComputedString() {
-        let result = evaluateDataElement("return 'v' + '1.0';")
-        XCTAssertEqual(result?.toString(), "v1.0")
+        assertSuccess(engine.evaluateMacro(script: "return 'v' + '1.0';", sharedState: [:]), equals: "v1.0")
     }
 
     func testReturnsNullWhenNoReturn() {
-        let result = evaluateDataElement("var x = 1;")
-        XCTAssertTrue(result?.isUndefined == true)
+        assertEmpty(engine.evaluateMacro(script: "var x = 1;", sharedState: [:]))
     }
 
     func testReturnsExplicitNull() {
-        let result = evaluateDataElement("return null;")
-        XCTAssertTrue(result?.isNull == true)
+        assertEmpty(engine.evaluateMacro(script: "return null;", sharedState: [:]))
     }
 
     // MARK: - SharedState Access Tests
 
     func testAccessesSharedStateString() {
         let state: [String: Any] = ["identity": ["mid": "ECID-123"]]
-        let result = evaluateDataElement(
-            "return sharedState.identity && sharedState.identity.mid;",
-            sharedState: state
+        assertSuccess(
+            engine.evaluateMacro(
+                script: "return sharedState.identity && sharedState.identity.mid;",
+                sharedState: state
+            ),
+            equals: "ECID-123"
         )
-        XCTAssertEqual(result?.toString(), "ECID-123")
     }
 
     func testAccessesSharedStateNumber() {
-        let state: [String: Any] = [
-            "lifecycle": ["lifecyclecontextdata": ["launches": 5]]
-        ]
-        let result = evaluateDataElement(
-            "var l = sharedState.lifecycle && sharedState.lifecycle.lifecyclecontextdata; return l && l.launches;",
-            sharedState: state
+        let state: [String: Any] = ["lifecycle": ["lifecyclecontextdata": ["launches": 5]]]
+        assertSuccess(
+            engine.evaluateMacro(
+                script: "var l = sharedState.lifecycle && sharedState.lifecycle.lifecyclecontextdata; return l && l.launches;",
+                sharedState: state
+            ),
+            equals: "5"
         )
-        XCTAssertEqual(result?.toInt32(), 5)
     }
 
     func testComputesValueFromSharedState() {
-        let state: [String: Any] = [
-            "lifecycle": ["lifecyclecontextdata": ["launches": 5]]
-        ]
-        let result = evaluateDataElement(
-            """
-            var launches = sharedState.lifecycle
-              && sharedState.lifecycle.lifecyclecontextdata
-              && sharedState.lifecycle.lifecyclecontextdata.launches;
-            return launches > 3 ? "returning" : "new";
-            """,
-            sharedState: state
+        let state: [String: Any] = ["lifecycle": ["lifecyclecontextdata": ["launches": 5]]]
+        assertSuccess(
+            engine.evaluateMacro(
+                script: """
+                var launches = sharedState.lifecycle
+                  && sharedState.lifecycle.lifecyclecontextdata
+                  && sharedState.lifecycle.lifecyclecontextdata.launches;
+                return launches > 3 ? "returning" : "new";
+                """,
+                sharedState: state
+            ),
+            equals: "returning"
         )
-        XCTAssertEqual(result?.toString(), "returning")
     }
 
     func testNewUserSegment() {
-        let state: [String: Any] = [
-            "lifecycle": ["lifecyclecontextdata": ["launches": 1]]
-        ]
-        let result = evaluateDataElement(
-            """
-            var launches = sharedState.lifecycle
-              && sharedState.lifecycle.lifecyclecontextdata
-              && sharedState.lifecycle.lifecyclecontextdata.launches;
-            return launches > 3 ? "returning" : "new";
-            """,
-            sharedState: state
+        let state: [String: Any] = ["lifecycle": ["lifecyclecontextdata": ["launches": 1]]]
+        assertSuccess(
+            engine.evaluateMacro(
+                script: """
+                var launches = sharedState.lifecycle
+                  && sharedState.lifecycle.lifecyclecontextdata
+                  && sharedState.lifecycle.lifecyclecontextdata.launches;
+                return launches > 3 ? "returning" : "new";
+                """,
+                sharedState: state
+            ),
+            equals: "new"
         )
-        XCTAssertEqual(result?.toString(), "new")
     }
 
     func testEmptySharedStateDoesNotCrash() {
-        let result = evaluateDataElement(
-            "return sharedState.lifecycle ? 'found' : 'missing';",
-            sharedState: [:]
+        assertSuccess(
+            engine.evaluateMacro(
+                script: "return sharedState.lifecycle ? 'found' : 'missing';",
+                sharedState: [:]
+            ),
+            equals: "missing"
         )
-        XCTAssertEqual(result?.toString(), "missing")
     }
 
     // MARK: - No Event Parameter
 
     func testEventIsNotAvailable() {
-        let result = evaluateDataElement("return typeof event;")
-        XCTAssertEqual(result?.toString(), "undefined")
+        // `event` is bound only for evaluateRule, not evaluateMacro. `typeof event`
+        // returns the string "undefined" — the script ran fine, it's just that
+        // there's no event symbol in macro scope.
+        assertSuccess(
+            engine.evaluateMacro(script: "return typeof event;", sharedState: [:]),
+            equals: "undefined"
+        )
     }
 
     // MARK: - Error Handling
 
-    func testScriptErrorSetsException() {
-        _ = evaluateDataElement("throw new Error('test error');")
-        XCTAssertNotNil(ctx.exception)
+    func testScriptErrorReturnsEmpty() {
+        // evaluateMacro folds exceptions into .empty rather than exposing the
+        // JSContext.exception. The contract is: errors don't crash, they just
+        // produce no value.
+        assertEmpty(engine.evaluateMacro(script: "throw new Error('test error');", sharedState: [:]))
     }
 
-    func testUndefinedPropertyAccessReturnsUndefined() {
-        let result = evaluateDataElement("return sharedState.nonexistent.deep.path;")
-        // Accessing .deep on undefined throws — exception should be set
-        XCTAssertNotNil(ctx.exception)
+    func testUndefinedPropertyAccessReturnsEmpty() {
+        // Accessing .deep on undefined throws → .empty.
+        assertEmpty(engine.evaluateMacro(script: "return sharedState.nonexistent.deep.path;", sharedState: [:]))
     }
 
-    func testSafePropertyAccessReturnsUndefined() {
-        let result = evaluateDataElement(
-            "return sharedState.nonexistent && sharedState.nonexistent.deep;"
+    func testSafePropertyAccessReturnsEmpty() {
+        // The script returns undefined safely (no exception). coerceJSValue
+        // collapses undefined → nil, evaluateMacro returns .empty.
+        assertEmpty(
+            engine.evaluateMacro(
+                script: "return sharedState.nonexistent && sharedState.nonexistent.deep;",
+                sharedState: [:]
+            )
         )
-        XCTAssertNil(ctx.exception)
-        XCTAssertTrue(result?.isUndefined == true)
     }
 
     // MARK: - Sandbox Enforcement
 
     func testEvalIsBlocked() {
-        let result = evaluateDataElement("return typeof eval;")
-        XCTAssertEqual(result?.toString(), "undefined")
+        assertSuccess(engine.evaluateMacro(script: "return typeof eval;", sharedState: [:]), equals: "undefined")
     }
 
     func testFunctionConstructorIsBlocked() {
-        let result = evaluateDataElement("return typeof Function;")
-        XCTAssertEqual(result?.toString(), "undefined")
+        assertSuccess(engine.evaluateMacro(script: "return typeof Function;", sharedState: [:]), equals: "undefined")
     }
 
     func testPrototypePollutionFails() {
-        _ = evaluateDataElement("({}).__proto__.polluted = true;")
-        let check = evaluateDataElement("return ({}).polluted;")
-        XCTAssertTrue(check?.isUndefined == true)
+        // Both calls hit the same engine instance (and therefore the same JSContext),
+        // so the second script can observe whether the first one polluted the prototype.
+        _ = engine.evaluateMacro(script: "({}).__proto__.polluted = true;", sharedState: [:])
+        assertEmpty(engine.evaluateMacro(script: "return ({}).polluted;", sharedState: [:]))
     }
 
     func testConstructorChainIsBlocked() {
-        let result = evaluateDataElement("return ({}).constructor;")
-        XCTAssertTrue(result?.isUndefined == true)
+        // `({}).constructor` returns undefined inside the sandbox, which evaluateMacro
+        // surfaces as .empty.
+        assertEmpty(engine.evaluateMacro(script: "return ({}).constructor;", sharedState: [:]))
     }
 
     func testSetTimeoutIsBlocked() {
-        let result = evaluateDataElement("return typeof setTimeout;")
-        XCTAssertEqual(result?.toString(), "undefined")
+        assertSuccess(engine.evaluateMacro(script: "return typeof setTimeout;", sharedState: [:]), equals: "undefined")
     }
 }
 
