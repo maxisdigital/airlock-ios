@@ -151,4 +151,24 @@ enum EventSerializerEngine {
         let merged = merge(existing: parsed, new: newEntries)
         return format(merged)
     }
+
+    // MARK: - Serial ID Generation
+
+    /// Generates a serial ID suitable for Adobe Analytics event serialisation.
+    ///
+    /// Adobe truncates serialisation IDs to 20 bytes and requires alphanumeric
+    /// characters only, so `UUID().uuidString` (36 chars with hyphens) doesn't
+    /// fit. Instead we emit `<13-digit ms epoch><7 random alphanumeric>` =
+    /// exactly 20 chars.
+    ///
+    /// The leading ms timestamp makes the ID monotonic and human-debuggable
+    /// (it sorts chronologically). The 7-char random suffix gives ~78 billion
+    /// values per millisecond, so collisions across a single company's user
+    /// base are vanishingly unlikely.
+    static func generateSerialID() -> String {
+        let ms = Int(Date().timeIntervalSince1970 * 1000)
+        let chars = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        let suffix = String((0..<7).map { _ in chars.randomElement()! })
+        return "\(ms)\(suffix)"
+    }
 }

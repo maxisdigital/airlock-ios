@@ -1199,6 +1199,31 @@ final class EventSerializerEngineFormattingTests: XCTestCase {
         XCTAssertEqual(EventSerializerEngine.format([entry]), "event1")
     }
 
+    func testGeneratedSerialIDFitsAdobeConstraints() {
+        // Adobe truncates serialisation IDs to 20 bytes and requires alphanumeric
+        // characters only. Our generator must produce IDs that match both constraints
+        // without relying on Adobe's truncation, since truncation would silently
+        // collapse the random suffix and reintroduce collisions.
+        let id = EventSerializerEngine.generateSerialID()
+        XCTAssertEqual(id.count, 20, "ID must be exactly 20 chars to use Adobe's full budget")
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789")
+        XCTAssertTrue(
+            id.unicodeScalars.allSatisfy { allowed.contains($0) },
+            "ID must be alphanumeric (lowercase + digits); got '\(id)'"
+        )
+    }
+
+    func testGeneratedSerialIDsAreUniqueInRapidSuccession() {
+        // 100 IDs generated back-to-back in the same millisecond should all differ.
+        // The 7-char random suffix gives ~78B possibilities, so a duplicate here
+        // would indicate the RNG is broken.
+        var seen = Set<String>()
+        for _ in 0..<100 {
+            seen.insert(EventSerializerEngine.generateSerialID())
+        }
+        XCTAssertEqual(seen.count, 100)
+    }
+
     func testFormatStripsReservedCharsToBlockInjection() {
         // A serialID containing a comma must not be able to forge a new
         // event entry on the next parse. Reserved chars (, : =) are removed

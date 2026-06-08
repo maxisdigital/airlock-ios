@@ -497,7 +497,7 @@ public class Airlock: NSObject, Extension {
                 case "fireWithout":
                     resolvedID = nil
                 case "autoUuid":
-                    resolvedID = UUID().uuidString
+                    resolvedID = EventSerializerEngine.generateSerialID()
                 default: // "skip"
                     log(.debug, "🚀 Set Serialized Events: '\(name)' has unresolved id — skipping per fallback")
                     return nil
@@ -515,7 +515,10 @@ public class Airlock: NSObject, Extension {
     /// Resolves an `{ type, value }` source descriptor into a string, or nil
     /// if it can't be resolved. Recognised types:
     /// - `contextdataKey` — dot-notation path into the event's data
-    /// - `uuid` — generates a fresh UUID per call
+    /// - `uuid` — generates a fresh 20-char alphanumeric serial ID per call
+    ///   (Adobe's serialisation IDs are capped at 20 bytes alphanumeric, so
+    ///   we use a ms-epoch + random-suffix scheme rather than a real UUID).
+    ///   The enum value stays as `uuid` for back-compat with saved configs.
     /// - `ecid` — reads `mid` from the Identity extension's shared state
     /// - `literal` — uses `value` verbatim. Data-element tokens (`{%%name%%}`)
     ///   are pre-resolved by Launch's rules engine before this code runs, so
@@ -533,7 +536,7 @@ public class Airlock: NSObject, Extension {
             return LookupEngine.resolveValueAtPath(path, in: eventData)
 
         case "uuid":
-            return UUID().uuidString
+            return EventSerializerEngine.generateSerialID()
 
         case "ecid":
             let identity = getSharedState(
