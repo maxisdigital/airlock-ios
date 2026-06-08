@@ -123,6 +123,49 @@ final class ScriptEngine {
         return result.map { .success($0) } ?? .empty
     }
 
+    // MARK: - Derived Metric Evaluation
+
+    /// Evaluates a derived-metric script with both `event` and `sharedState` bound,
+    /// returning a single coerced value. Differs from `evaluateRule` in two ways:
+    /// the script returns a value (not a dict), and the result is folded into the
+    /// same `MacroOutcome` shape `evaluateMacro` uses so callers can apply the
+    /// same fail-open policy.
+    func evaluateDerivedMetric(script: String, eventData: [String: Any], sharedState: [String: Any]) -> MacroOutcome {
+        let ctx = jsContext
+        ctx.setObject(sharedState, forKeyedSubscript: "sharedState" as NSString)
+        ctx.setObject(eventData, forKeyedSubscript: "event" as NSString)
+        ctx.exception = nil
+
+        let wrapped = "(function(event, sharedState) { \(script) })(event, sharedState);"
+
+        var result: Any?
+        var evaluationError: String?
+        let group = DispatchGroup()
+        group.enter()
+
+        evaluationQueue.async {
+            let jsResult = ctx.evaluateScript(wrapped)
+            if let exception = ctx.exception {
+                evaluationError = exception.description
+                ctx.exception = nil
+            } else if let value = jsResult, !value.isNull, !value.isUndefined {
+                result = Self.coerceJSValue(value)
+            }
+            group.leave()
+        }
+
+        if group.wait(timeout: .now() + timeout) == .timedOut {
+            resetContext()
+            return .timedOut
+        }
+
+        if evaluationError != nil {
+            return .empty
+        }
+
+        return result.map { .success($0) } ?? .empty
+    }
+
     // MARK: - Internals
 
     private func resetContext() {

@@ -1678,3 +1678,121 @@ final class ProductStringEngineArrayExtractionTests: XCTestCase {
         XCTAssertEqual(out.count, 1)
     }
 }
+
+// MARK: - DerivedMetricEngine Tests
+
+final class DerivedMetricEngineTests: XCTestCase {
+
+    func testParseValidConfig() {
+        let cfg = DerivedMetricEngine.parseConfig([
+            "script": "return 1;",
+            "filter": ["path": "action", "value": "add_to_cart"]
+        ])
+        XCTAssertEqual(cfg?.script, "return 1;")
+        XCTAssertEqual(cfg?.filter, DerivedMetricEngine.MatchFilter(path: "action", value: "add_to_cart"))
+    }
+
+    func testParseConfigWithoutFilter() {
+        let cfg = DerivedMetricEngine.parseConfig(["script": "return 'ok';"])
+        XCTAssertNotNil(cfg)
+        XCTAssertNil(cfg?.filter)
+    }
+
+    func testParseRejectsEmptyScript() {
+        XCTAssertNil(DerivedMetricEngine.parseConfig(["script": ""]))
+        XCTAssertNil(DerivedMetricEngine.parseConfig([:]))
+    }
+
+    func testParseTreatsHalfFilledFilterAsAbsent() {
+        // Same forgiveness as AccumulatorEngine — a path with empty value
+        // is much more often a half-filled form than "match only when empty".
+        let cfg = DerivedMetricEngine.parseConfig([
+            "script": "return 1;",
+            "filter": ["path": "action", "value": ""]
+        ])
+        XCTAssertNil(cfg?.filter)
+    }
+
+    func testMatchesUnconditionalWhenFilterNil() {
+        XCTAssertTrue(DerivedMetricEngine.matches(filter: nil, eventData: [:]))
+    }
+
+    func testMatchesExactValue() {
+        let f = DerivedMetricEngine.MatchFilter(path: "action", value: "add_to_cart")
+        XCTAssertTrue(DerivedMetricEngine.matches(filter: f, eventData: ["action": "add_to_cart"]))
+        XCTAssertFalse(DerivedMetricEngine.matches(filter: f, eventData: ["action": "remove"]))
+        XCTAssertFalse(DerivedMetricEngine.matches(filter: f, eventData: [:]))
+    }
+
+    func testMatchesDotNotationPath() {
+        let f = DerivedMetricEngine.MatchFilter(path: "contextdata.region", value: "EU")
+        XCTAssertTrue(DerivedMetricEngine.matches(
+            filter: f,
+            eventData: ["contextdata": ["region": "EU"]]
+        ))
+    }
+}
+
+// MARK: - ScriptEngine.evaluateDerivedMetric Tests
+
+final class ScriptEngineDerivedMetricTests: XCTestCase {
+
+    private var engine: ScriptEngine!
+
+    override func setUp() {
+        super.setUp()
+        engine = ScriptEngine()
+    }
+
+    override func tearDown() {
+        engine = nil
+        super.tearDown()
+    }
+
+    func testReturnsStringValueFromEventAndSharedState() {
+        // Mirrors the worked example from docs/derived-metric-user-guide.md.
+        let outcome = engine.evaluateDerivedMetric(
+            script: """
+                var launches = sharedState.lifecycle.launches;
+                var cart = parseFloat(event.contextdata.cart_total || 0);
+                if (launches > 20 && cart > 100) return "high";
+                if (launches > 5) return "medium";
+                return "new";
+            """,
+            eventData: ["contextdata": ["cart_total": "149.99"]],
+            sharedState: ["lifecycle": ["launches": 30]]
+        )
+        guard case .success(let v) = outcome else { return XCTFail("Expected .success") }
+        XCTAssertEqual(v as? String, "high")
+    }
+
+    func testEmptyOnNullReturn() {
+        let outcome = engine.evaluateDerivedMetric(
+            script: "return null;",
+            eventData: [:], sharedState: [:]
+        )
+        if case .empty = outcome { return }
+        XCTFail("Expected .empty")
+    }
+
+    func testEmptyOnException() {
+        // Fail-open: a thrown error becomes .empty so the caller can skip
+        // without affecting other metrics. Same shape as evaluateMacro.
+        let outcome = engine.evaluateDerivedMetric(
+            script: "throw new Error('boom');",
+            eventData: [:], sharedState: [:]
+        )
+        if case .empty = outcome { return }
+        XCTFail("Expected .empty")
+    }
+
+    func testNumberReturnIsCoerced() {
+        let outcome = engine.evaluateDerivedMetric(
+            script: "return 42;",
+            eventData: [:], sharedState: [:]
+        )
+        guard case .success(let v) = outcome else { return XCTFail("Expected .success") }
+        // coerceJSValue returns NSNumber for numeric JS values.
+        XCTAssertEqual((v as? NSNumber)?.intValue, 42)
+    }
+}

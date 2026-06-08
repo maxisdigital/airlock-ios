@@ -23,6 +23,11 @@ public class Airlock: NSObject, Extension {
     /// Per-accumulator running state, keyed by accumulator name.
     /// Only written inside `queue`.
     private var accumulatorStates: [String: AccumulatorEngine.AccumulatorState] = [:]
+    /// Last successfully evaluated value per derived metric, keyed by metric name.
+    /// Used for filter-mismatch retention: a metric with a filter that doesn't
+    /// match the current event keeps its previous value in both contextdata and
+    /// shared state. Session-scoped — wiped on extension re-registration.
+    private var derivedMetricLastValues: [String: Any] = [:]
 
     /// UserDefaults key prefix for persisted accumulators.
     private static let accumulatorPrefix = "com.maxisdigital.airlock.accumulator."
@@ -100,12 +105,21 @@ public class Airlock: NSObject, Extension {
         queue.sync {
             self.log(.debug, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
 
-            guard let eventData = event.data else { return }
-            self.eventCache.store(id: event.id.uuidString, data: eventData)
+            guard var eventData = event.data else { return }
+            var contextdata = eventData["contextdata"] as? [String: Any] ?? [:]
 
             var results = self.macroResults
             self.mergeLookupTableResults(into: &results, eventData: eventData, for: event)
             self.mergeAccumulatorResults(into: &results, eventData: eventData, for: event)
+            // Derived metrics inject into both shared state results AND the
+            // event's contextdata, so the value flows through to any downstream
+            // dispatched event without needing a Rule B / Attach Data step.
+            self.resolveDerivedMetrics(into: &results, contextdata: &contextdata, eventData: eventData, for: event)
+
+            if !contextdata.isEmpty {
+                eventData["contextdata"] = contextdata
+            }
+            self.eventCache.store(id: event.id.uuidString, data: eventData)
             self.createSharedState(data: results, event: event)
         }
     }
@@ -401,6 +415,87 @@ public class Airlock: NSObject, Extension {
             if let dict = UserDefaults.standard.dictionary(forKey: key) {
                 accumulatorStates[name] = AccumulatorEngine.deserialize(dict)
                 Log.debug(label: friendlyName, "🚀 Loaded persisted accumulator '\(name)'")
+            }
+        }
+    }
+
+    // MARK: - Derived Metric Resolution
+
+    /// Evaluates each configured derived metric against the current event,
+    /// writing the result to BOTH `results` (the dict that becomes Airlock's
+    /// shared state) AND `contextdata` (which is baked into the cached event
+    /// so it appears on any downstream dispatched event without a Rule B).
+    ///
+    /// Behaviour:
+    /// - No filter, or filter matches → evaluate the script.
+    /// - Script succeeds → write value, update lastValues.
+    /// - Script errors or times out → skip (no contextdata write, no shared
+    ///   state update). Fail-open: one metric's failure can't block others.
+    /// - Filter set and doesn't match → retain the last successfully published
+    ///   value (if any) so downstream consumers see stable data across events.
+    ///
+    /// Must only be called from within `queue`.
+    private func resolveDerivedMetrics(
+        into results: inout [String: Any],
+        contextdata: inout [String: Any],
+        eventData: [String: Any],
+        for event: Event
+    ) {
+        let config = getSharedState(
+            extensionName: "com.adobe.module.configuration",
+            event: event
+        )?.value
+
+        guard let metrics = config?["airlock.derivedMetrics"] as? [String: [String: Any]],
+              !metrics.isEmpty else {
+            return
+        }
+
+        log(.debug, "🚀 Resolving \(metrics.count) derived metric(s): \(Array(metrics.keys).sorted())")
+
+        // Assemble the sharedState the metric scripts see. collectSharedState
+        // gives us the latest published view of every other extension, plus
+        // our own previously-published values; we overlay `results` so this
+        // event's just-computed lookup/accumulator outputs are visible too
+        // (they haven't been published yet this turn).
+        var sharedState = collectSharedState(for: event)
+        sharedState["airlock"] = results
+
+        for name in metrics.keys.sorted() {
+            guard let dict = metrics[name],
+                  let metricConfig = DerivedMetricEngine.parseConfig(dict) else {
+                log(.warning, "🚀 Derived metric '\(name)' has invalid configuration — skipping")
+                continue
+            }
+
+            let resolvedValue: Any?
+            if DerivedMetricEngine.matches(filter: metricConfig.filter, eventData: eventData) {
+                let outcome = scriptEngine.evaluateDerivedMetric(
+                    script: metricConfig.script,
+                    eventData: eventData,
+                    sharedState: sharedState
+                )
+                switch outcome {
+                case .success(let value):
+                    derivedMetricLastValues[name] = value
+                    resolvedValue = value
+                case .empty:
+                    log(.debug, "🚀 Derived metric '\(name)' returned empty / errored — skipping this event")
+                    resolvedValue = nil
+                case .timedOut:
+                    log(.warning, "🚀 Derived metric '\(name)' timed out — skipping this event")
+                    resolvedValue = nil
+                }
+            } else {
+                // Filter mismatch — retain last value if we have one. If never
+                // evaluated, just don't write anything for this event.
+                resolvedValue = derivedMetricLastValues[name]
+            }
+
+            if let value = resolvedValue {
+                results[name] = value
+                contextdata[name] = value
+                log(.debug, "🚀 Derived metric '\(name)' → \(value)")
             }
         }
     }
