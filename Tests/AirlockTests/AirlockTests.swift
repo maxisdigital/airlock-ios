@@ -4,7 +4,7 @@ import JavaScriptCore
 
 final class AirlockTests: XCTestCase {
     func testExtensionVersion() {
-        XCTAssertEqual(Airlock.extensionVersion, "0.3.10")
+        XCTAssertEqual(Airlock.extensionVersion, "0.3.11")
     }
 }
 
