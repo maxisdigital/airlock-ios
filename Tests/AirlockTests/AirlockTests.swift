@@ -4,7 +4,7 @@ import JavaScriptCore
 
 final class AirlockTests: XCTestCase {
     func testExtensionVersion() {
-        XCTAssertEqual(Airlock.extensionVersion, "0.3.15")
+        XCTAssertEqual(Airlock.extensionVersion, "0.3.16")
     }
 }
 
@@ -1794,5 +1794,23 @@ final class ScriptEngineDerivedMetricTests: XCTestCase {
         guard case .success(let v) = outcome else { return XCTFail("Expected .success") }
         // coerceJSValue returns NSNumber for numeric JS values.
         XCTAssertEqual((v as? NSNumber)?.intValue, 42)
+    }
+
+    func testMacroDoesNotSeeStaleEventGlobalFromPriorDerivedMetric() {
+        // Regression guard for the DM → macro `event` leak. evaluateMacro now
+        // clears `event` at the top so a macro that references the global
+        // `event` (e.g. via copy-paste from a rule script) doesn't observe
+        // the eventData bound by the most recent evaluateDerivedMetric call.
+        _ = engine.evaluateDerivedMetric(
+            script: "return event.contextdata.foo;",
+            eventData: ["contextdata": ["foo": "leaked"]],
+            sharedState: [:]
+        )
+        let macroOutcome = engine.evaluateMacro(
+            script: "return typeof event === 'undefined' ? 'cleared' : 'leaked';",
+            sharedState: [:]
+        )
+        guard case .success(let v) = macroOutcome else { return XCTFail("Expected macro success") }
+        XCTAssertEqual(v as? String, "cleared")
     }
 }

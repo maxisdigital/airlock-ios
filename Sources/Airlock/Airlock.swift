@@ -6,7 +6,7 @@ public class Airlock: NSObject, Extension {
     public let runtime: ExtensionRuntime
     public let name = "com.maxisdigital.airlock"
     public let friendlyName = "Airlock"
-    public static let extensionVersion = "0.3.15"
+    public static let extensionVersion = "0.3.16"
     public let metadata: [String: String]? = nil
 
     private let scriptEngine = ScriptEngine()
@@ -31,6 +31,16 @@ public class Airlock: NSObject, Extension {
 
     /// UserDefaults key prefix for persisted accumulators.
     private static let accumulatorPrefix = "com.maxisdigital.airlock.accumulator."
+
+    /// Contextdata keys Airlock writes itself or that have wire-format meaning
+    /// in Adobe Analytics. A derived metric using one of these names would
+    /// either be silently overwritten downstream (airlock / airlock_type) or
+    /// — more dangerously — forge a serialised-events / products string the
+    /// dispatcher reads verbatim. Reject these at resolution time.
+    private static let reservedDerivedMetricNames: Set<String> = [
+        "airlock", "airlock_type", "airlock.status", "airlock.error",
+        "&&events", "&&products"
+    ]
 
     /// Serial queue serialising all access to `scriptEngine` and the event cache.
     /// AEPCore's EventHub delivers events one-at-a-time per extension, but an explicit
@@ -446,7 +456,11 @@ public class Airlock: NSObject, Extension {
             event: event
         )?.value
 
-        guard let metrics = config?["airlock.derivedMetrics"] as? [String: [String: Any]],
+        // Cast the outer map loosely so one malformed entry doesn't drop every
+        // metric. parseConfig already rejects individual entries that aren't
+        // dictionaries / are missing the required script — same per-entry
+        // tolerance shape AccumulatorEngine uses.
+        guard let metrics = config?["airlock.derivedMetrics"] as? [String: Any],
               !metrics.isEmpty else {
             return
         }
@@ -454,15 +468,25 @@ public class Airlock: NSObject, Extension {
         log(.debug, "🚀 Resolving \(metrics.count) derived metric(s): \(Array(metrics.keys).sorted())")
 
         // Assemble the sharedState the metric scripts see. collectSharedState
-        // gives us the latest published view of every other extension, plus
-        // our own previously-published values; we overlay `results` so this
-        // event's just-computed lookup/accumulator outputs are visible too
-        // (they haven't been published yet this turn).
+        // gives us the latest published view of every other extension; we
+        // overlay `results` so this event's just-computed lookup/accumulator
+        // outputs are visible (they haven't been published yet this turn).
+        // The overlay is refreshed after each iteration so later metrics in
+        // alphabetical order can reference earlier ones via sharedState.airlock.
         var sharedState = collectSharedState(for: event)
         sharedState["airlock"] = results
 
         for name in metrics.keys.sorted() {
-            guard let dict = metrics[name],
+            // Reject names that would shadow keys Airlock writes elsewhere in the
+            // pipeline (version stamp, dispatcher type, &&events / &&products).
+            // Without this guard a metric named "&&events" could forge a serialised
+            // events string that gets dispatched verbatim.
+            if Self.reservedDerivedMetricNames.contains(name) {
+                log(.warning, "🚀 Derived metric '\(name)' uses a reserved key — skipping. Reserved: \(Self.reservedDerivedMetricNames.sorted())")
+                continue
+            }
+
+            guard let dict = metrics[name] as? [String: Any],
                   let metricConfig = DerivedMetricEngine.parseConfig(dict) else {
                 log(.warning, "🚀 Derived metric '\(name)' has invalid configuration — skipping")
                 continue
@@ -495,6 +519,11 @@ public class Airlock: NSObject, Extension {
             if let value = resolvedValue {
                 results[name] = value
                 contextdata[name] = value
+                // Refresh the overlay so the NEXT metric in the alphabetical loop
+                // can read this one via sharedState.airlock.<name>. Without this,
+                // the snapshot taken before the loop is stale for the rest of the
+                // iterations.
+                sharedState["airlock"] = results
                 log(.debug, "🚀 Derived metric '\(name)' → \(value)")
             }
         }

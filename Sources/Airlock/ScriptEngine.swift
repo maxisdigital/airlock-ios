@@ -91,6 +91,11 @@ final class ScriptEngine {
     func evaluateMacro(script: String, sharedState: [String: Any]) -> MacroOutcome {
         let ctx = jsContext
         ctx.setObject(sharedState, forKeyedSubscript: "sharedState" as NSString)
+        // Macros must not see a stale `event` left behind by a previous
+        // evaluateRule / evaluateDerivedMetric call — both share this JSContext
+        // and macros don't bind event as an IIFE parameter, so without an
+        // explicit clear here, `event` resolves to the prior call's global.
+        ctx.setObject(JSValue(undefinedIn: ctx) as Any, forKeyedSubscript: "event" as NSString)
         ctx.exception = nil
 
         let wrapped = "(function(sharedState) { \(script) })(sharedState);"
