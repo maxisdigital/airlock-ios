@@ -11,13 +11,13 @@ Part of the [Mission Control](https://www.maxisdigital.com.au/) suite, developed
 In Xcode → File → Add Packages…:
 
 ```
-https://github.com/maxis-digital/airlock-ios
+https://github.com/maxisdigital/airlock-ios
 ```
 
 Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/maxis-digital/airlock-ios", from: "0.3.16")
+.package(url: "https://github.com/maxisdigital/airlock-ios", from: "0.3.16")
 ```
 
 Add `Airlock` to the dependencies of any target that needs it.
@@ -69,7 +69,7 @@ See [How It Works](https://airlock.maxisdev.com/how-it-works/) for the full mech
 
 ## Contributing
 
-We develop on a private GitLab instance and mirror releases here. Bug reports and discussions are very welcome via [Issues](https://github.com/maxis-digital/airlock-ios/issues) and [Discussions](https://github.com/maxis-digital/airlock-ios/discussions).
+We develop on a private GitLab instance and mirror releases here. Bug reports and discussions are very welcome via [Issues](https://github.com/maxisdigital/airlock-ios/issues) and [Discussions](https://github.com/maxisdigital/airlock-ios/discussions).
 
 Pull requests opened on GitHub will be closed with a polite redirect. If you'd like to contribute code, contact <airlock@maxisdev.com> and we'll add you as a user on the GitLab instance.
 
