@@ -1,6 +1,9 @@
 {
   "_comment": "Copy this file to config.json (gitignored) and fill in your Adobe Launch environment file ID. The test harness reads this at startup.",
   "launch": {
-    "environment_file_id": "YOUR_ENVIRONMENT_FILE_ID"
+    "environment_file_id": "YOUR_ENVIRONMENT_FILE_ID",
+
+    "_config_url_comment": "Optional. Full Adobe DTM CDN URL for your Launch config bundle (https://assets.adobedtm.com/<org>/<property>/<env>.json). If set, the test harness fetches and prints it at startup for debugging. If left blank or commented out, the startup config dump is skipped silently.",
+    "config_url": "YOUR_CONFIG_URL"
   }
 }
