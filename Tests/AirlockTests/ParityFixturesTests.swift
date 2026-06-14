@@ -27,6 +27,7 @@ final class ParityFixturesTests: XCTestCase {
             return XCTFail("malformed fixtures JSON at \(url.path)")
         }
 
+        XCTAssertFalse(cases.isEmpty, "parity fixture cases must not be empty")
         for c in cases {
             try runCase(c)
         }
