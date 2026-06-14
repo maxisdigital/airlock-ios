@@ -1,0 +1,6 @@
+{
+  "_comment": "Copy this file to config.json (gitignored) and fill in your Adobe Launch environment file ID. The test harness reads this at startup.",
+  "launch": {
+    "environment_file_id": "YOUR_ENVIRONMENT_FILE_ID"
+  }
+}

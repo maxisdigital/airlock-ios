@@ -1,0 +1,78 @@
+# Airlock for iOS
+
+JavaScript rules engine for [Adobe Experience Platform Mobile SDK](https://developer.adobe.com/client-sdks/home/) events. Drop-in extension that lets [Adobe Launch (Tags)](https://experienceleague.adobe.com/en/docs/experience-platform/tags/home) authors enrich, mutate, suppress, or pass through `trackState` / `trackAction` payloads with on-device JavaScript — no app rebuild required.
+
+Part of the [Mission Control](https://www.maxisdigital.com.au/) suite, developed by **Maxis Digital**.
+
+> **Status:** Public Beta. Behavioural contract is stable across iOS and Android (parity-tested with shared fixtures). API surface is small; breaking changes will be flagged via SemVer and a `CHANGELOG.md` entry.
+
+## Install (Swift Package Manager)
+
+In Xcode → File → Add Packages…:
+
+```
+https://github.com/maxis-digital/airlock-ios
+```
+
+Or in `Package.swift`:
+
+```swift
+.package(url: "https://github.com/maxis-digital/airlock-ios", from: "0.3.16")
+```
+
+Add `Airlock` to the dependencies of any target that needs it.
+
+## Register at app launch
+
+```swift
+import AEPCore
+import AEPIdentity
+import AEPLifecycle
+import AEPAnalytics
+import AEPAssurance
+import Airlock
+
+MobileCore.registerExtensions([
+    Identity.self,
+    Lifecycle.self,
+    Analytics.self,
+    Assurance.self,
+    Airlock.self,
+]) {
+    MobileCore.configureWith(appId: "<your-launch-app-id>")
+    MobileCore.lifecycleStart(additionalContextData: nil)
+}
+```
+
+That's it. Authoring of rules, macros, lookup tables, accumulators, and derived metrics happens entirely in the Adobe Launch UI.
+
+## Sample app
+
+[`TestApp/`](TestApp/) is a runnable SwiftUI harness with Assurance pre-wired. Copy `TestApp/config.example.json` to `TestApp/config.json`, fill in your Launch environment file ID, open the Xcode project, and run.
+
+## Documentation
+
+- Full documentation site: <https://airlock.maxisdev.com>
+- [Integration Brief Template](https://airlock.maxisdev.com/integration-brief/) — consultant ↔ developer handoff
+- [API Reference](https://airlock.maxisdev.com/api-reference/)
+- [Troubleshooting](https://airlock.maxisdev.com/troubleshooting/)
+
+## Architecture in 30 seconds
+
+1. App calls `MobileCore.track(action:data:)` or `MobileCore.track(state:data:)`.
+2. AEP EventHub routes the event; Airlock caches it.
+3. An Adobe Launch rule with the **Evaluate JavaScript Rules** action fires; Airlock runs the script in a sandboxed `JavaScriptCore` context with `event` and `sharedState` available.
+4. Script return value → enriched event dispatched as `Airlock Processed Track` (or suppressed if `null`/`undefined`).
+5. A downstream Launch rule picks up the enriched event and sends it to Analytics.
+
+See [How It Works](https://airlock.maxisdev.com/how-it-works/) for the full mechanism and the two-rule pattern.
+
+## Contributing
+
+We develop on a private GitLab instance and mirror releases here. Bug reports and discussions are very welcome via [Issues](https://github.com/maxis-digital/airlock-ios/issues) and [Discussions](https://github.com/maxis-digital/airlock-ios/discussions).
+
+Pull requests opened on GitHub will be closed with a polite redirect. If you'd like to contribute code, contact <airlock@maxisdev.com> and we'll add you as a user on the GitLab instance.
+
+## Licence
+
+Apache 2.0. See [LICENSE](LICENSE).
