@@ -2,8 +2,9 @@
 
 ![Status](https://img.shields.io/badge/status-public%20beta-orange)
 [![Build](https://github.com/maxisdigital/airlock-ios/actions/workflows/test.yml/badge.svg)](https://github.com/maxisdigital/airlock-ios/actions/workflows/test.yml)
+[![Swift Versions](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmaxisdigital%2Fairlock-ios%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/maxisdigital/airlock-ios)
+[![Platforms](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmaxisdigital%2Fairlock-ios%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/maxisdigital/airlock-ios)
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue)
-![Platform](https://img.shields.io/badge/platform-iOS%2014%2B-lightgrey)
 
 JavaScript rules engine for [Adobe Experience Platform Mobile SDK](https://developer.adobe.com/client-sdks/home/) events. Drop-in extension that lets [Adobe Launch (Tags)](https://experienceleague.adobe.com/en/docs/experience-platform/tags/home) authors enrich, mutate, suppress, or pass through `trackState` / `trackAction` payloads with on-device JavaScript — no app rebuild required.
 
