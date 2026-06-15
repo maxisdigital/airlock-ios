@@ -1,0 +1,41 @@
+name: auto-close-pr
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+  issues: write  # PR comments are issue comments under the hood
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const baseUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}`;
+            const body = [
+              "Thanks for opening this PR.",
+              "",
+              `Airlock is developed on a private GitLab instance and only mirrored to this GitHub repository. Pull requests here are closed automatically — see [CONTRIBUTING.md](${baseUrl}/blob/main/CONTRIBUTING.md) for the policy.`,
+              "",
+              "**To contribute code:** email <airlock@maxisdev.com> and we'll add you as a user on the GitLab instance, where you can open a merge request directly.",
+              "",
+              `**To report a bug or ask a question:** please use [Issues](${baseUrl}/issues) or [Discussions](${baseUrl}/discussions) — those are actively monitored.`,
+            ].join("\n");
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+
+            await github.rest.pulls.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+              state: "closed",
+            });
