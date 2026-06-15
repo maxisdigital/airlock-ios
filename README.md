@@ -1,10 +1,23 @@
 # Airlock for iOS
 
+![Status](https://img.shields.io/badge/status-public%20beta-orange)
+[![Build](https://github.com/maxisdigital/airlock-ios/actions/workflows/test.yml/badge.svg)](https://github.com/maxisdigital/airlock-ios/actions/workflows/test.yml)
+![License](https://img.shields.io/badge/license-Apache%202.0-blue)
+![Platform](https://img.shields.io/badge/platform-iOS%2014%2B-lightgrey)
+
 JavaScript rules engine for [Adobe Experience Platform Mobile SDK](https://developer.adobe.com/client-sdks/home/) events. Drop-in extension that lets [Adobe Launch (Tags)](https://experienceleague.adobe.com/en/docs/experience-platform/tags/home) authors enrich, mutate, suppress, or pass through `trackState` / `trackAction` payloads with on-device JavaScript — no app rebuild required.
 
 Part of the [Mission Control](https://www.maxisdigital.com.au/) suite, developed by **Maxis Digital**.
 
-> **Status:** Public Beta. Behavioural contract is stable across iOS and Android (parity-tested with shared fixtures). API surface is small; breaking changes will be flagged via SemVer and a `CHANGELOG.md` entry.
+## What "Public Beta" means
+
+The cross-platform behavioural contract is stable — iOS and Android parity is tested with shared fixtures, and the API surface is small. We're using a Beta tag because:
+
+- **Pre-1.0 SemVer**: minor-version bumps may include breaking changes. Each release's breaking changes are listed in [CHANGELOG.md](CHANGELOG.md).
+- **Schema may still move**: the `rules.json` format and Launch UI surface are settled but not frozen.
+- **Production use is at your own risk** — we recommend pinning to an exact version and testing in non-production first.
+
+Once we cut 1.0, breaking changes will be reserved for major version bumps.
 
 ## Install (Swift Package Manager)
 
