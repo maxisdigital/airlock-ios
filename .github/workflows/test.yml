@@ -40,11 +40,9 @@ jobs:
       # enforced by internal CI before publish; see #87.
       - name: Test
         run: |
-          set -o pipefail
           xcodebuild test \
             -scheme Airlock \
             -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }},OS=latest" \
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/spm \
-            -skip-testing:AirlockTests/ParityFixturesTests \
-            | xcbeautify --renderer github-actions
+            -skip-testing:AirlockTests/ParityFixturesTests
