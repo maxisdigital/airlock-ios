@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -21,10 +21,8 @@ jobs:
       - name: Cache SwiftPM
         uses: actions/cache@v4
         with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            .build
-          key: ${{ runner.os }}-spm-${{ hashFiles('Package.resolved') }}
+          path: .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift') }}
           restore-keys: ${{ runner.os }}-spm-
 
       - name: Pick simulator
@@ -32,6 +30,7 @@ jobs:
         run: |
           NAME=$(xcrun simctl list devices available iPhone -j \
             | jq -r '[.devices[][] | select(.isAvailable and (.name | startswith("iPhone ")))] | first.name')
+          [ -n "$NAME" ] && [ "$NAME" != "null" ] || { echo "No iPhone simulator found"; exit 1; }
           echo "Using: $NAME"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
