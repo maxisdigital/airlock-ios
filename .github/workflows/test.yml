@@ -1,0 +1,50 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.resolved') }}
+          restore-keys: ${{ runner.os }}-spm-
+
+      - name: Pick simulator
+        id: sim
+        run: |
+          NAME=$(xcrun simctl list devices available iPhone -j \
+            | jq -r '[.devices[][] | select(.isAvailable and (.name | startswith("iPhone ")))] | first.name')
+          echo "Using: $NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      # ParityFixturesTests depend on tests/parity-fixtures/cases.json at the
+      # monorepo root, which is not part of the published subtree. Parity is
+      # enforced by internal CI before publish; see #87.
+      - name: Test
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -scheme Airlock \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }},OS=latest" \
+            -derivedDataPath .build/derived \
+            -clonedSourcePackagesDirPath .build/spm \
+            -skip-testing:AirlockTests/ParityFixturesTests \
+            | xcbeautify --renderer github-actions
