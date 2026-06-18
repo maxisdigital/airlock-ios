@@ -32,6 +32,12 @@ public class Airlock: NSObject, Extension {
     /// UserDefaults key prefix for persisted accumulators.
     private static let accumulatorPrefix = "com.maxisdigital.airlock.accumulator."
 
+    /// Sentinel name for events Airlock dispatches. The GENERIC_TRACK listener
+    /// skips caching any event with this name, which — together with the cache's
+    /// consume-on-read semantics — prevents re-dispatch loops: a processed event
+    /// is never cached, so the rules engine can never find a payload for it.
+    private static let processedEventName = "Airlock Processed Track"
+
     /// Contextdata keys Airlock writes itself or that have wire-format meaning
     /// in Adobe Analytics. A derived metric using one of these names would
     /// either be silently overwritten downstream (airlock / airlock_type) or
@@ -110,7 +116,7 @@ public class Airlock: NSObject, Extension {
     // MARK: - Track Event Caching
 
     private func handleGenericTrackRequest(_ event: Event) {
-        guard event.name != "Airlock Processed Track" else { return }
+        guard event.name != Self.processedEventName else { return }
 
         queue.sync {
             self.log(.debug, "🚀 Caching event — name: '\(event.name)', data keys: \(Array(event.data?.keys ?? [:].keys))")
@@ -242,7 +248,7 @@ public class Airlock: NSObject, Extension {
         }
 
         return Event(
-            name: "Airlock Processed Track",
+            name: Self.processedEventName,
             type: EventType.genericTrack,
             source: EventSource.requestContent,
             data: resultData
@@ -592,7 +598,7 @@ public class Airlock: NSObject, Extension {
 
         log(.debug, "🚀 Set Serialized Events: dispatching with &&events='\(merged)'")
         return Event(
-            name: "Airlock Processed Track",
+            name: Self.processedEventName,
             type: EventType.genericTrack,
             source: EventSource.requestContent,
             data: resultData
@@ -836,7 +842,7 @@ public class Airlock: NSObject, Extension {
         let finalProducts = (contextdata["&&products"] as? String) ?? ""
         log(.debug, "🚀 Product String Builder: dispatching with &&products='\(finalProducts)' &&events='\(mergedEvents)'")
         return Event(
-            name: "Airlock Processed Track",
+            name: Self.processedEventName,
             type: EventType.genericTrack,
             source: EventSource.requestContent,
             data: resultData
