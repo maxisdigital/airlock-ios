@@ -10,7 +10,7 @@ let package = Package(
         .library(name: "Airlock", targets: ["Airlock"])
     ],
     dependencies: [
-        .package(url: "https://github.com/adobe/aepsdk-core-ios.git", from: "5.8.0")
+        .package(url: "https://github.com/adobe/aepsdk-core-ios.git", from: "5.9.0")
     ],
     targets: [
         .target(
