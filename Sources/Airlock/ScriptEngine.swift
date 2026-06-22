@@ -57,6 +57,12 @@ final class ScriptEngine {
             if let exception = ctx.exception {
                 evaluationError = exception.description
                 ctx.exception = nil
+            } else if jsResult?.isArray == true {
+                // JSValue.toDictionary() happily converts arrays to numeric-keyed
+                // NSDictionaries, which would dispatch an unusable event payload.
+                // Android's `as? NativeObject` cast rejects NativeArray and
+                // suppresses; reject here to match. See §2 of evaluation-contract.md.
+                evaluationResult = nil
             } else {
                 evaluationResult = jsResult?.toDictionary() as? [String: Any]
             }
