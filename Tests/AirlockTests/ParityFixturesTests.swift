@@ -71,6 +71,21 @@ final class ParityFixturesTests: XCTestCase {
             let actual = LookupEngine.globMatch(pattern: pattern, string: string)
             XCTAssertEqual(actual, expected as? Bool, "case \(id)")
 
+        case ("accumulator", "outputValue"):
+            let s = input["state"] as! [String: Any]
+            var state = AccumulatorEngine.AccumulatorState()
+            // NSNumber bridges to both Int and Double; check Double for numeric
+            // fields so whole-number JSON values (e.g. 42) still parse.
+            if let v = s["count"] as? Int { state.count = v }
+            if let v = s["sum"] as? Double { state.sum = v }
+            if let v = s["sampleCount"] as? Int { state.sampleCount = v }
+            if let v = s["currentMax"] as? Double { state.currentMax = v }
+            if let v = s["currentMin"] as? Double { state.currentMin = v }
+            if let v = s["items"] as? [String] { state.items = v }
+            let mode = input["mode"] as! String
+            let actual = AccumulatorEngine.outputValue(state: state, mode: mode)
+            XCTAssertEqual(actual, expected as? String, "case \(id)")
+
         default:
             XCTFail("case \(id): unhandled engine.operation '\(engine).\(operation)'")
         }
