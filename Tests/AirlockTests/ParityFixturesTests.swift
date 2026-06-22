@@ -71,6 +71,29 @@ final class ParityFixturesTests: XCTestCase {
             let actual = LookupEngine.globMatch(pattern: pattern, string: string)
             XCTAssertEqual(actual, expected as? Bool, "case \(id)")
 
+        case ("rule", "evaluateRule"):
+            let script = input["script"] as! String
+            let eventData = input["event"] as! [String: Any]
+            let sharedState = (input["sharedState"] as? [String: Any]) ?? [:]
+            let engine = ScriptEngine()
+            let outcome = engine.evaluateRule(script: script, eventData: eventData, sharedState: sharedState)
+            let exp = expected as! [String: Any]
+            switch exp["outcome"] as! String {
+            case "suppressed":
+                XCTAssertNil(outcome, "case \(id): expected suppression, got \(String(describing: outcome))")
+            case "success":
+                guard case .success(let dict)? = outcome else {
+                    return XCTFail("case \(id): expected success, got \(String(describing: outcome))")
+                }
+                if let key = exp["contextdataKey"] as? String,
+                   let want = exp["contextdataValue"] as? String {
+                    let ctx = dict["contextdata"] as? [String: Any]
+                    XCTAssertEqual(ctx?[key] as? String, want, "case \(id)")
+                }
+            default:
+                XCTFail("case \(id): unknown expected outcome '\(exp["outcome"] ?? "?")'")
+            }
+
         case ("accumulator", "outputValue"):
             let s = input["state"] as! [String: Any]
             var state = AccumulatorEngine.AccumulatorState()
