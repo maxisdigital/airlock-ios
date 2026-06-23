@@ -31,7 +31,7 @@ https://github.com/maxisdigital/airlock-ios
 Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/maxisdigital/airlock-ios", from: "0.3.16")
+.package(url: "https://github.com/maxisdigital/airlock-ios", from: "0.3.17")
 ```
 
 Add `Airlock` to the dependencies of any target that needs it.
